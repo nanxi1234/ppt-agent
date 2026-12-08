@@ -191,8 +191,10 @@ $env:PYTHONUTF8='1'
 
 ## 公网部署
 
-Docker、Render 和 GitHub 上线步骤见 [DEPLOYMENT.md](DEPLOYMENT.md)。生产镜像使用
-`requirements.txt` 锁定依赖，监听 `0.0.0.0:$PORT`，并通过 `/healthz` 做健康检查。
+当前生产环境采用 Docker + Railway，线上地址为
+`https://ppt-agent-production-4c3b9f47.up.railway.app`。Railway、GitHub 和环境变量
+配置步骤见 [DEPLOYMENT.md](DEPLOYMENT.md)。生产镜像使用 `requirements.txt` 锁定依赖，
+监听 `0.0.0.0:$PORT`，并通过 `/healthz` 做健康检查。
 
 ## 开发与验证
 
