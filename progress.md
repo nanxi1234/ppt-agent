@@ -124,3 +124,12 @@ $env:PYTHONUTF8='1'
   - Both are applied by `src/pptx_builder.py` when the page uses the
     `editable_diagram` route.
 
+## Release
+
+- Railway deployment `7e66c6b2-06ab-4364-a5f1-8c11cf36814b` succeeded.
+- Public URL: `https://ppt-agent-production-4c3b9f47.up.railway.app`
+- `/healthz` returned `ok`.
+- DeepSeek `deepseek-flash` remains available.
+- GitHub image workflow completed successfully after moving Cairo-heavy
+  dependencies out of the runtime build path.
+
