@@ -115,7 +115,7 @@ $env:PYTHONUTF8='1'
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-- Latest full regression: `148 passed, 2 skipped`.
+- Latest full regression: `149 passed, 2 skipped`.
 - Local SVG test compiled three rounded process nodes, two arrows and Chinese
   labels into an editable group; two themed icons were also injected.
 - Next builder call points:
@@ -126,10 +126,12 @@ $env:PYTHONUTF8='1'
 
 ## Release
 
-- Railway deployment `7e66c6b2-06ab-4364-a5f1-8c11cf36814b` succeeded.
+- Railway deployment `7dc335d0-9d81-4a00-91fa-44ea085ae0f0` succeeded.
 - Public URL: `https://ppt-agent-production-4c3b9f47.up.railway.app`
 - `/healthz` returned `ok`.
 - DeepSeek `deepseek-flash` remains available.
 - GitHub image workflow completed successfully after moving Cairo-heavy
   dependencies out of the runtime build path.
+- Contact Sheet defects now map through the imported `QAIssue` model; the
+  prior `NameError` path is covered by a regression test.
 
