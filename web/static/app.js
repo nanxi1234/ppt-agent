@@ -65,6 +65,8 @@ const state = {
   previews: [],
   currentPage: 4,
   busy: false,
+  workflowState: "INGESTING",
+  workflowProgress: 14,
 };
 
 function showError(message = "") {
@@ -524,18 +526,35 @@ async function pollUntil(jobId, stopStates) {
 }
 
 function updateWorkflow(current, overrideProgress) {
-  const currentIndex = Math.max(0, STATE_ORDER.indexOf(current));
-  document.querySelectorAll("#state-list li").forEach((item) => {
+  const items = document.querySelectorAll("#state-list li");
+  if (current === "FAILED") {
+    const failedIndex = Math.max(0, STATE_ORDER.indexOf(state.workflowState));
+    items.forEach((item) => {
+      const index = STATE_ORDER.indexOf(item.dataset.state);
+      item.classList.toggle("is-done", index < failedIndex);
+      item.classList.toggle("is-current", index === failedIndex);
+      item.classList.toggle("is-failed", index === failedIndex);
+    });
+    $("build-progress").textContent = `${Math.round(overrideProgress ?? state.workflowProgress)}%`;
+    return;
+  }
+
+  const currentIndex = STATE_ORDER.indexOf(current);
+  if (currentIndex < 0) return;
+  state.workflowState = current;
+  items.forEach((item) => {
     const index = STATE_ORDER.indexOf(item.dataset.state);
     item.classList.toggle("is-done", index < currentIndex || current === "DONE");
     item.classList.toggle("is-current", index === currentIndex && current !== "DONE");
+    item.classList.remove("is-failed");
     if (index === currentIndex) item.setAttribute("aria-current", "step");
     else item.removeAttribute("aria-current");
   });
   const calculated = current === "DONE"
     ? 100
     : Math.round((currentIndex + 1) / STATE_ORDER.length * 100);
-  $("build-progress").textContent = `${Math.round(overrideProgress ?? calculated)}%`;
+  state.workflowProgress = Math.round(overrideProgress ?? calculated);
+  $("build-progress").textContent = `${state.workflowProgress}%`;
 }
 
 function appendLog(message) {
@@ -659,6 +678,8 @@ function resetApp() {
   state.previews = [];
   state.currentPage = 0;
   state.busy = false;
+  state.workflowState = "INGESTING";
+  state.workflowProgress = 14;
   document.querySelectorAll(".stage-tab").forEach((tab, index) => {
     tab.disabled = index !== 0;
     tab.classList.toggle("is-unlocked", index === 0);

@@ -429,6 +429,9 @@ h1, h2, h3, p, dl, dd { margin: 0; }
 .state-list li.is-current { color: var(--blue); }
 .state-list li.is-current strong { font-weight: 800; }
 .state-list li.is-current i { border-color: var(--blue); box-shadow: 0 0 0 5px rgba(36, 95, 229, .1); animation: pulse 1.7s ease infinite; }
+.state-list li.is-failed { color: #b42318; }
+.state-list li.is-failed i { border-color: #d92d20; background: #fff4f3; box-shadow: 0 0 0 5px rgba(217, 45, 32, .1); animation: none; }
+.state-list li.is-failed i::after { content: "!"; position: absolute; inset: -3px 0 0 1px; color: #d92d20; font-size: .58rem; font-weight: 900; }
 @keyframes pulse { 50% { box-shadow: 0 0 0 8px rgba(36, 95, 229, .04); } }
 .monitor-panel { padding: 22px; }
 .monitor-head { display: flex; align-items: center; gap: 9px; color: #5d6d84; font-size: .65rem; letter-spacing: .07em; }

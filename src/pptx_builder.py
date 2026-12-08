@@ -73,15 +73,38 @@ def clone_slide(prs, source_slide):
 
 def find_shape_by_path(slide, group_path: Sequence[int], shape_id: int):
     """Resolve a shape id from a slide by following its containing groups."""
-    shapes = slide.shapes
-    for group_id in group_path:
-        group = next((shape for shape in shapes if shape.shape_id == group_id), None)
-        if not isinstance(group, GroupShape):
-            raise ValueError(f"找不到组合图形 {group_id}（目标形状 {shape_id}）")
-        shapes = group.shapes
-    for shape in shapes:
-        if shape.shape_id == shape_id:
-            return shape
+    def find_in_groups(shapes, depth):
+        if depth == len(group_path):
+            return next((shape for shape in shapes if shape.shape_id == shape_id), None)
+        group_id = group_path[depth]
+        for shape in shapes:
+            if shape.shape_id != group_id or not isinstance(shape, GroupShape):
+                continue
+            found = find_in_groups(shape.shapes, depth + 1)
+            if found is not None:
+                return found
+        return None
+
+    found = find_in_groups(slide.shapes, 0)
+    if found is not None:
+        return found
+
+    # Some commercial templates reuse group ids. If the recorded path is stale,
+    # a unique slide-wide shape id is still a reliable address.
+    matches = []
+
+    def collect(shapes):
+        for shape in shapes:
+            if shape.shape_id == shape_id:
+                matches.append(shape)
+            if isinstance(shape, GroupShape):
+                collect(shape.shapes)
+
+    collect(slide.shapes)
+    if len(matches) == 1:
+        return matches[0]
+    if len(matches) > 1:
+        raise ValueError(f"形状 {shape_id} 在组合路径中有多个候选")
     raise ValueError(f"找不到形状 {shape_id}（组合路径 {list(group_path)}）")
 
 
@@ -568,12 +591,20 @@ def build_pptx(
         clones.append(slide)
         first_clone_by_part.setdefault(source.part, slide)
         slots = {slot.slot_id: slot for slot in schema_slides[index].slots}
+        protected_addresses = {
+            (slot.shape_id, tuple(slot.group_path))
+            for slot in slots.values()
+        }
         unknown = page.slot_fills.keys() - slots.keys()
         if unknown:
             raise ValueError(f"第 {page.page_number} 页含未知槽位 {', '.join(sorted(unknown))}")
         for item in schema_slides[index].strip_shapes:
+            if (item.shape_id, tuple(item.group_path)) in protected_addresses:
+                continue
             _discard_shape(find_shape_by_path(slide, item.group_path, item.shape_id))
         for item in schema_slides[index].omitted_samples:
+            if (item.shape_id, tuple(item.group_path)) in protected_addresses:
+                continue
             _discard_shape(find_shape_by_path(slide, item.group_path, item.shape_id))
         for slot_id, slot in slots.items():
             if not slot.writable:

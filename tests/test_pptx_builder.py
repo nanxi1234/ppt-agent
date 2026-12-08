@@ -15,7 +15,7 @@ from pptx.util import Inches, Pt
 
 from src.models import (
     ImageAsset, ImageFill, SlidePagePlan, SlidePlan, SourceBundle, TableFill,
-    TemplateSchema, TemplateSlideSchema, TemplateSlot, TextFill,
+    ShapeAddress, TemplateSchema, TemplateSlideSchema, TemplateSlot, TextFill,
 )
 from src.pptx_builder import build_pptx, fill_table, find_shape_by_path
 
@@ -25,6 +25,72 @@ def picture_file(width, height, color):
     Image.new("RGB", (width, height), color=color).save(buffer, "PNG")
     buffer.seek(0)
     return buffer
+
+
+def test_group_path_resolution_tries_duplicate_group_ids():
+    deck = Presentation()
+    slide = deck.slides.add_slide(deck.slide_layouts[6])
+    first_outer = slide.shapes.add_group_shape()
+    first_inner = first_outer.shapes.add_group_shape()
+    first_inner.shapes.add_textbox(0, 0, Inches(1), Inches(1)).text_frame.text = "错误分支"
+
+    second_outer = slide.shapes.add_group_shape()
+    second_inner = second_outer.shapes.add_group_shape()
+    target = second_inner.shapes.add_textbox(0, 0, Inches(1), Inches(1))
+    target.text_frame.text = "目标形状"
+
+    for source, duplicate in ((first_outer, second_outer), (first_inner, second_inner)):
+        duplicate_id = source.shape_id
+        duplicate._element.xpath("./p:nvGrpSpPr/p:cNvPr")[0].set("id", str(duplicate_id))
+
+    found = find_shape_by_path(
+        slide,
+        [first_outer.shape_id, first_inner.shape_id],
+        target.shape_id,
+    )
+    assert found.text_frame.text == "目标形状"
+
+
+def test_cleanup_never_removes_a_protected_template_slot(tmp_path):
+    deck = Presentation()
+    slide = deck.slides.add_slide(deck.slide_layouts[6])
+    box = slide.shapes.add_textbox(0, 0, Inches(4), Inches(1))
+    box.text_frame.text = "模板样例"
+    template = tmp_path / "template.pptx"
+    deck.save(template)
+
+    address = ShapeAddress(shape_id=box.shape_id)
+    slot = TemplateSlot(
+        slot_id="body",
+        shape_id=box.shape_id,
+        slot_type="text",
+        role="body_slot",
+    )
+    schema = TemplateSchema(
+        template_name=template.name,
+        template_sha256=sha256(template.read_bytes()).hexdigest(),
+        slide_width_emu=deck.slide_width,
+        slide_height_emu=deck.slide_height,
+        slides=[TemplateSlideSchema(
+            template_slide_index=0,
+            layout_type="one_column",
+            semantic_role="正文",
+            slots=[slot],
+            omitted_samples=[address],
+            strip_shapes=[address],
+        )],
+    )
+    plan = SlidePlan(
+        deck_title="保留槽位",
+        slides=[SlidePagePlan(
+            page_number=1,
+            template_slide_index=0,
+            slot_fills={"body": TextFill(paragraphs=["应保留的正文"])},
+        )],
+    )
+    output = tmp_path / "output.pptx"
+    build_pptx(template, schema, SourceBundle(bundle_id="fixture"), plan, output)
+    assert Presentation(output).slides[0].shapes[0].text_frame.text == "应保留的正文"
 
 
 def test_filled_native_table_discards_only_unused_plain_rows():
