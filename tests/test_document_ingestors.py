@@ -53,6 +53,26 @@ def test_pdf_extracts_text_tables_and_calls_vlm_for_scanned_page(tmp_path):
     assert client.complete.call_args.kwargs["image"].startswith(b"\x89PNG\r\n\x1a\n")
 
 
+def test_pdf_crops_vector_figure_using_caption_anchor(tmp_path):
+    source = tmp_path / "vector-figure.pdf"
+    with pymupdf.open() as document:
+        page = document.new_page()
+        page.insert_text((40, 40), "The report explains the complete evidence workflow.")
+        page.draw_rect(pymupdf.Rect(80, 80, 500, 290), color=(0.1, 0.3, 0.7), width=2)
+        page.draw_line((100, 250), (480, 250), color=(0.2, 0.5, 0.9), width=3)
+        page.insert_text((80, 320), "Figure 1. Cross-modal evidence workflow")
+        document.save(source)
+
+    client = Mock()
+    client.available.return_value = False
+    bundle = IngestionRouter(client).ingest([str(source)], tmp_path / "assets")
+
+    assert len(bundle.images) == 1
+    assert bundle.images[0].caption.startswith("Figure 1.")
+    assert bundle.images[0].width > 300
+    assert bundle.sections[0].related_image_ids == [bundle.images[0].image_id]
+
+
 def test_docx_keeps_heading_table_paragraph_order_and_image_links(tmp_path):
     source = tmp_path / "report.docx"
     doc = Document()

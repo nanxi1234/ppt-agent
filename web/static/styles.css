@@ -512,6 +512,12 @@ h1, h2, h3, p, dl, dd { margin: 0; }
 .repaint-bar > span { margin-right: 3px; color: #708097; font-size: .63rem; font-weight: 670; }
 .repaint-bar button { padding: 6px 9px; border: 1px solid #d7e1ef; border-radius: 6px; color: #3f5d88; background: white; font-size: .61rem; }
 .repaint-bar button:hover { border-color: #a8bee2; color: var(--blue); }
+.natural-refine { margin-top: 8px; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 8px; }
+.natural-refine label { color: #708097; font-size: .63rem; font-weight: 670; }
+.natural-refine input { min-width: 0; height: 34px; padding: 0 10px; border: 1px solid #d7e1ef; border-radius: 7px; color: #2e4262; background: white; font-size: .66rem; }
+.natural-refine input:focus { outline: none; border-color: #90addd; box-shadow: 0 0 0 3px rgba(36, 95, 229, .08); }
+.natural-refine button { height: 34px; padding: 0 11px; border: 1px solid #2b63d8; border-radius: 7px; color: white; background: var(--blue); font-size: .63rem; font-weight: 700; }
+.natural-refine button:disabled { opacity: .5; }
 .delivery-side { display: grid; align-content: start; gap: 14px; }
 .quality-card, .notes-card { padding: 20px; }
 .quality-head { display: flex; align-items: center; gap: 11px; }

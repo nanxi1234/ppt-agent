@@ -16,7 +16,7 @@ from PIL import Image, ImageDraw, ImageFont
 from pptx import Presentation
 from pydantic import BaseModel, ConfigDict, Field
 
-from src.models import RepairAction, SlidePlan, TemplateSchema
+from src.models import RepairAction, SlidePlan, TemplateSchema, TemplateSlideSchema
 from src.pptx_geometry import walk_slide_shapes
 
 MAX_HEAL_ROUNDS = 2
@@ -104,6 +104,29 @@ def _texts(slide) -> list[str]:
     return result
 
 
+def _fragment_texts(slide, layout: TemplateSlideSchema | None) -> list[str]:
+    """Return narrative text frames while excluding tables, navigation and badge labels."""
+    ignored = set()
+    if layout is not None:
+        ignored = {
+            (slot.shape_id, tuple(slot.group_path))
+            for slot in layout.slots
+            if slot.role in {"navigation_item"}
+            or slot.slot_role in {"badge_or_index", "page_number"}
+            or slot.role == "slide_title"
+        }
+    result = []
+    for shape, path, _ in walk_slide_shapes(slide.shapes):
+        if shape.has_table or not shape.has_text_frame:
+            continue
+        if (shape.shape_id, tuple(path)) in ignored:
+            continue
+        text = shape.text_frame.text
+        if text.strip():
+            result.append(text)
+    return result
+
+
 def run_code_quality_gate(
     pptx_path: Path,
     template_profile: TemplateSchema,
@@ -120,12 +143,20 @@ def run_code_quality_gate(
         )
 
     slides = list(presentation.slides)
+    layouts = {layout.template_slide_index: layout for layout in template_profile.slides}
+    plan_pages = plan.slides if plan is not None else []
     leftover_hits = 0
     truncated_titles = 0
     fragment_blocks = 0
-    for slide in slides:
+    for slide_index, slide in enumerate(slides):
         for text in _texts(slide):
             leftover_hits += len(_RESIDUAL.findall(text))
+        layout = (
+            layouts.get(plan_pages[slide_index].template_slide_index)
+            if slide_index < len(plan_pages)
+            else None
+        )
+        for text in _fragment_texts(slide, layout):
             fragments = [
                 paragraph.strip()
                 for paragraph in text.splitlines()
@@ -138,7 +169,6 @@ def run_code_quality_gate(
     if fragment_blocks:
         errors.append(f"正文碎词堆叠 {fragment_blocks} 处")
 
-    layouts = {layout.template_slide_index: layout for layout in template_profile.slides}
     if plan is not None:
         for page in plan.slides:
             if page.page_number > len(slides):
@@ -166,8 +196,6 @@ def run_code_quality_gate(
     unreplaced_stock_photos = 0
     for slide in slides:
         for shape, _, _ in walk_slide_shapes(slide.shapes):
-            if not getattr(shape, "image", None):
-                continue
             try:
                 digest = sha256(shape.image.blob).hexdigest()
             except (KeyError, ValueError, AttributeError):

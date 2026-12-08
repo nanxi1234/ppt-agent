@@ -30,7 +30,7 @@ def _write_template(path: Path) -> None:
 def test_upload_worker_generates_editable_file_and_expires(tmp_path, monkeypatch):
     fake_render = b"\x89PNG\r\n\x1a\npreview"
     monkeypatch.setattr(trial, "render_slides", lambda path: [fake_render])
-    manager = trial.TrialJobs(tmp_path)
+    manager = trial.TrialJobs(tmp_path / "other")
     manager.stage = Mock(wraps=manager.stage)
     job_id = uuid4().hex
     job = trial.Job(job_id, tmp_path / job_id)
@@ -89,6 +89,51 @@ def test_interrupted_job_reports_failure_and_removes_uploaded_inputs(tmp_path):
         assert not inputs.exists()
     finally:
         restored.pool.shutdown()
+
+
+def test_awaiting_confirmation_survives_manager_restart(tmp_path):
+    job_id = uuid4().hex
+    job = trial.Job(
+        job_id,
+        tmp_path / job_id,
+        status="awaiting_confirmation",
+        stage="大纲已就绪，请确认页面与视觉路线",
+        progress=trial.JobProgress("confirmation"),
+        template_file="inputs/template/template.pptx",
+        material_files=["inputs/materials/paper.pdf"],
+    )
+    template = job.directory / job.template_file
+    source = job.directory / job.material_files[0]
+    template.parent.mkdir(parents=True)
+    source.parent.mkdir(parents=True)
+    template.write_bytes(b"template")
+    source.write_bytes(b"source")
+    (job.directory / "assets").mkdir()
+
+    manager = trial.TrialJobs(tmp_path / "other")
+    manager.save(job)
+    manager.pool.shutdown()
+
+    restored = trial.TrialJobs(tmp_path)
+    try:
+        previous = restored.get(job_id)
+        assert previous.status == "awaiting_confirmation"
+        assert template.is_file()
+        assert source.is_file()
+        assert (job.directory / "assets").is_dir()
+    finally:
+        restored.pool.shutdown()
+
+
+def test_confirmation_keeps_first_five_navigation_labels():
+    plan = trial.SlidePlan(
+        deck_title="导航标签",
+        slides=[trial.SlidePagePlan(page_number=1, template_slide_index=0)],
+    )
+    edited = trial.apply_plan_edits(plan, trial.ConfirmPlanRequest(
+        navigation_labels=["一", "二", "三", "四", "五", "六"],
+    ))
+    assert edited.navigation_labels == ["一", "二", "三", "四", "五"]
 
 
 def test_rejects_invalid_template(tmp_path):

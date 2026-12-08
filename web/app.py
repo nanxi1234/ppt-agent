@@ -16,13 +16,14 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, suppress
 from dataclasses import asdict, dataclass, field, replace
 from functools import partial
+from hashlib import file_digest
 from pathlib import Path
 from typing import Literal
 from uuid import uuid4
 from zipfile import BadZipFile, ZipFile
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pptx.exc import PythonPptxError
 from pydantic import BaseModel, Field
@@ -59,6 +60,10 @@ MAX_BYTES = MAX_TOTAL_MB * 1024**2
 RETENTION_SECONDS = max(60, int(os.getenv("PPT_TRIAL_RETENTION_SECONDS", "3600") or "3600"))
 STATIC = Path(__file__).with_name("static")
 JOB_ROOT = Path(os.getenv("PPT_TRIAL_JOB_DIR") or (STATIC.parents[1] / "work" / "upload-trial-jobs"))
+TEMPLATE_ROOT = Path(
+    os.getenv("PPT_TEMPLATE_DIR")
+    or (JOB_ROOT.parent / "templates")
+)
 LOGGER = logging.getLogger(__name__)
 PPTX_MIME = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
 
@@ -89,13 +94,17 @@ class PlanPageEdit(BaseModel):
 
 class ConfirmPlanRequest(BaseModel):
     pages: list[PlanPageEdit] = Field(default_factory=list)
-    navigation_labels: list[str] = Field(default_factory=list, max_length=5)
+    navigation_labels: list[str] = Field(default_factory=list)
     enable_speaker_notes: bool = True
 
 
 class RepaintRequest(BaseModel):
     page_number: int = Field(ge=1)
     action: RepairAction
+
+
+class RegenerateSlideRequest(BaseModel):
+    instruction: str = Field(min_length=1, max_length=500)
 
 
 def apply_plan_edits(plan: SlidePlan, request: ConfirmPlanRequest) -> SlidePlan:
@@ -267,6 +276,7 @@ class TrialJobs:
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="ppt-trial")
         self.lock = threading.Lock()
+        self.job_locks: dict[str, threading.RLock] = {}
         self.jobs: dict[str, Job] = {}
         self.restore()
 
@@ -291,9 +301,32 @@ class TrialJobs:
             except (OSError, ValueError, KeyError, TypeError):
                 shutil.rmtree(directory, ignore_errors=True)
                 continue
-            if job.status in ("queued", "running", "awaiting_confirmation"):
+            if job.status in ("queued", "running"):
                 self.fail(job, "生成服务在任务完成前停止。请重新上传文件并生成。", job.warnings)
-            shutil.rmtree(directory / "inputs", ignore_errors=True)
+                shutil.rmtree(directory / "inputs", ignore_errors=True)
+            elif job.status == "awaiting_confirmation":
+                stored_inputs = [
+                    path
+                    for path in [job.template_file, *job.material_files]
+                    if path
+                ]
+                try:
+                    job_root = directory.resolve()
+                    inputs_available = bool(stored_inputs) and all(
+                        (directory / relative).resolve().is_relative_to(job_root)
+                        and (directory / relative).is_file()
+                        for relative in stored_inputs
+                    )
+                except (OSError, ValueError):
+                    inputs_available = False
+                if not inputs_available:
+                    self.fail(
+                        job,
+                        "等待确认的任务缺少原始模板或资料，请重新上传文件。",
+                        job.warnings,
+                    )
+            else:
+                shutil.rmtree(directory / "inputs", ignore_errors=True)
             self.jobs[job.job_id] = job
         self.prune()
 
@@ -356,6 +389,10 @@ class TrialJobs:
         if job is None or (job.expires_at is not None and job.expires_at <= time.time()):
             raise HTTPException(404, "找不到此试用任务，或文件已过期。")
         return job
+
+    def get_job_lock(self, job_id: str) -> threading.RLock:
+        with self.lock:
+            return self.job_locks.setdefault(job_id, threading.RLock())
 
     def stage(
         self, job: Job, phase: ProgressPhase, message: str,
@@ -437,8 +474,12 @@ class TrialJobs:
             self.fail(job, str(exc), warnings)
             shutil.rmtree(job.directory / "inputs", ignore_errors=True)
         except Exception as exc:
-            LOGGER.error("PPT confirmation preparation failed: %s", type(exc).__name__)
-            self.fail(job, "规划过程中遇到无法处理的文件或版式，请检查模板与资料。", warnings)
+            LOGGER.exception("PPT confirmation preparation failed")
+            self.fail(
+                job,
+                f"规划过程中遇到无法处理的文件或版式（{type(exc).__name__}: {str(exc)[:160]}）。",
+                warnings,
+            )
             shutil.rmtree(job.directory / "inputs", ignore_errors=True)
 
     def run(self, job: Job, template: Path, materials: list[str], mode: str, skip_qa: bool) -> None:
@@ -549,12 +590,20 @@ class TrialJobs:
         except (ModelError, ValueError) as exc:
             self.fail(job, str(exc), warnings)
         except Exception as exc:
-            LOGGER.error("PPT upload job failed: %s", type(exc).__name__)
-            self.fail(job, "生成过程中遇到无法处理的文件或版式，请检查模板与资料。", warnings)
+            LOGGER.exception("PPT upload job failed")
+            self.fail(
+                job,
+                f"生成过程中遇到无法处理的文件或版式（{type(exc).__name__}: {str(exc)[:160]}）。",
+                warnings,
+            )
         finally:
             shutil.rmtree(workspace, ignore_errors=True)
 
     def resume_after_confirmation(self, job: Job) -> None:
+        with self.get_job_lock(job.job_id):
+            self._resume_after_confirmation(job)
+
+    def _resume_after_confirmation(self, job: Job) -> None:
         warnings = list(job.warnings)
         output = job.directory / "output.pptx"
         try:
@@ -595,6 +644,7 @@ class TrialJobs:
                 plan.model_dump_json(indent=2), encoding="utf-8"
             )
             self.stage(job, "build", "构建可编辑的 PowerPoint")
+            qa_passed = None
             if local:
                 build_pptx(kept_template, schema, bundle, plan, output)
                 warnings.extend(issue.detail for issue in audit_pptx_layout(output, schema))
@@ -609,6 +659,7 @@ class TrialJobs:
                     skip=job.skip_qa or not client.available("vlm"),
                     progress=partial(self.stage, job, "qa"),
                 )
+                qa_passed = result.status == "passed"
                 plan = result.plan
                 warnings.extend(result.warnings)
                 (job.directory / "full_qa.json").write_text(
@@ -641,7 +692,13 @@ class TrialJobs:
                 job.preview_count = preview_count
                 job.warnings = warnings
                 job.status = "completed"
-                job.stage = "PPTX 已生成并通过出厂检查"
+                job.stage = (
+                    "PPTX 已生成并通过出厂检查"
+                    if qa_passed is True
+                    else "PPTX 已生成，仍有质检问题"
+                    if qa_passed is False
+                    else "PPTX 已生成"
+                )
                 job.progress = JobProgress("completed")
                 job.template_file = "template.pptx"
                 job.material_files = []
@@ -652,8 +709,12 @@ class TrialJobs:
         except (ModelError, ValueError) as exc:
             self.fail(job, str(exc), warnings)
         except Exception as exc:
-            LOGGER.error("PPT confirmed job failed: %s", type(exc).__name__)
-            self.fail(job, "生成过程中遇到无法处理的文件或版式，请检查模板与资料。", warnings)
+            LOGGER.exception("PPT confirmed job failed")
+            self.fail(
+                job,
+                f"生成过程中遇到无法处理的文件或版式（{type(exc).__name__}: {str(exc)[:160]}）。",
+                warnings,
+            )
         finally:
             shutil.rmtree(job.directory / "inputs", ignore_errors=True)
 
@@ -773,11 +834,34 @@ async def upload_config():
     }
 
 
+def _template_payload(schema: TemplateSchema) -> dict:
+    cleaning = schema.cleaning
+    health = schema.health_report
+    return {
+        "id": schema.template_sha256[:12],
+        "name": schema.template_name,
+        "grade": health.grade,
+        "score": health.score,
+        "warnings": health.warnings,
+        "slide_count": len(schema.slides),
+        "usable_slide_count": health.usable_slide_count,
+        "available_layouts": health.available_layouts,
+        "ad_slides_removed": len(cleaning.vendor_ad_slides),
+        "genre_slides_skipped": len(cleaning.genre_skipped_slides),
+        "stock_photos_to_replace": cleaning.replaceable_stock_photo_count,
+        "navigation_items": len(schema.navigation.items),
+        "closing_slide_found": cleaning.closing_slide_index is not None,
+        "profile_version": schema.profile_version,
+    }
+
+
 @app.get("/api/templates")
 async def template_health(request: Request):
     manager: TrialJobs = request.app.state.jobs
     items = {}
-    for job in manager.jobs.values():
+    with manager.lock:
+        jobs = list(manager.jobs.values())
+    for job in jobs:
         schema_path = job.directory / "template_schema.json"
         if not schema_path.is_file():
             continue
@@ -787,24 +871,78 @@ async def template_health(request: Request):
             continue
         if schema.template_sha256 in items:
             continue
-        cleaning = schema.cleaning
-        errors = len(cleaning.vendor_ad_slides)
-        grade = "A" if cleaning.closing_slide_index is not None and schema.navigation.items else "B"
-        if errors > 3:
-            grade = "C"
-        items[schema.template_sha256] = {
-            "id": schema.template_sha256[:12],
-            "name": schema.template_name,
-            "grade": grade,
-            "slide_count": len(schema.slides),
-            "ad_slides_removed": len(cleaning.vendor_ad_slides),
-            "genre_slides_skipped": len(cleaning.genre_skipped_slides),
-            "stock_photos_to_replace": cleaning.replaceable_stock_photo_count,
-            "navigation_items": len(schema.navigation.items),
-            "closing_slide_found": cleaning.closing_slide_index is not None,
-            "profile_version": schema.profile_version,
-        }
+        items[schema.template_sha256] = _template_payload(schema)
+    if TEMPLATE_ROOT.is_dir():
+        for profile_path in TEMPLATE_ROOT.glob("*/template_profile.json"):
+            try:
+                schema = TemplateSchema.model_validate_json(profile_path.read_bytes())
+            except (OSError, ValueError):
+                continue
+            items.setdefault(schema.template_sha256, _template_payload(schema))
     return {"templates": list(items.values())}
+
+
+def _stored_template(template_id: str) -> tuple[Path, TemplateSchema]:
+    if not re.fullmatch(r"[0-9a-f]{12}", template_id):
+        raise HTTPException(400, "模板 ID 格式无效。")
+    directory = TEMPLATE_ROOT / template_id
+    template = directory / "template.pptx"
+    profile = directory / "template_profile.json"
+    if not template.is_file() or not profile.is_file():
+        raise HTTPException(404, "找不到此模板档案。")
+    try:
+        schema = TemplateSchema.model_validate_json(profile.read_bytes())
+    except (OSError, ValueError) as exc:
+        raise HTTPException(500, "模板档案已损坏。") from exc
+    return template, schema
+
+
+@app.post("/api/templates/upload", status_code=201)
+async def upload_template(request: Request):
+    try:
+        form = await request.form(max_files=1, max_fields=3, max_part_size=4 * 1024)
+    except StarletteHTTPException as exc:
+        raise HTTPException(exc.status_code, "无法读取模板上传。") from exc
+    try:
+        upload = form.get("template")
+        if not isinstance(upload, UploadFile) or not _filename(upload).lower().endswith(".pptx"):
+            raise HTTPException(400, "请选择一份有效的 .pptx 模板。")
+        staging = TEMPLATE_ROOT / f".{uuid4().hex}"
+        await asyncio.to_thread(staging.mkdir, parents=True, exist_ok=False)
+        target = staging / "template.pptx"
+        try:
+            remaining = await _copy_upload(upload, target, MAX_BYTES)
+            if remaining == MAX_BYTES:
+                raise HTTPException(400, "模板文件为空。")
+            _check_template(target)
+            with target.open("rb") as handle:
+                digest = await asyncio.to_thread(file_digest, handle, "sha256")
+            template_id = digest.hexdigest()[:12]
+            final = TEMPLATE_ROOT / template_id
+            profile = final / "template_profile.json"
+            if profile.is_file():
+                schema = TemplateSchema.model_validate_json(profile.read_bytes())
+            else:
+                if final.exists():
+                    shutil.rmtree(final, ignore_errors=True)
+                await asyncio.to_thread(staging.replace, final)
+                target = final / "template.pptx"
+                profile = final / "template_profile.json"
+                schema = await asyncio.to_thread(
+                    analyze_template,
+                    target,
+                    profile,
+                    no_vlm=True,
+                )
+            return {
+                "template_id": schema.template_sha256[:12],
+                "template": _template_payload(schema),
+            }
+        finally:
+            if staging.exists():
+                shutil.rmtree(staging, ignore_errors=True)
+    finally:
+        await form.close()
 
 
 def _filename(upload: UploadFile) -> str:
@@ -845,6 +983,7 @@ async def create_job(request: Request):
         raise HTTPException(exc.status_code, f"无法读取上传。单次可提交 1 份模板与最多 {MAX_FILES} 份资料。") from exc
     try:
         template = form.get("template")
+        template_id = str(form.get("template_id", "") or "").strip()
         uploads = form.getlist("inputs")
         mode = form.get("mode", "local")
         skip_qa = form.get("skip_qa", "false") == "true"
@@ -853,8 +992,11 @@ async def create_job(request: Request):
             raise HTTPException(400, "请选择支持的生成方式。")
         if mode == "model" and not (await upload_config())["model_available"]:
             raise HTTPException(400, "当前未配置文本模型，可先使用本地模板填充。")
-        if not isinstance(template, UploadFile) or not _filename(template).lower().endswith(".pptx"):
-            raise HTTPException(400, "请选用一份 .pptx 模板。")
+        stored_template = None
+        if template_id:
+            stored_template, stored_schema = _stored_template(template_id)
+        elif not isinstance(template, UploadFile) or not _filename(template).lower().endswith(".pptx"):
+            raise HTTPException(400, "请上传 .pptx 模板或提供有效的 template_id。")
         if not 1 <= len(uploads) <= MAX_FILES or any(not isinstance(item, UploadFile) for item in uploads):
             raise HTTPException(400, f"请添加 1 至 {MAX_FILES} 份资料。")
 
@@ -862,8 +1004,22 @@ async def create_job(request: Request):
         directory = manager.root / job_id
         workspace = directory / "inputs"
         try:
-            template_path = workspace / "template" / _filename(template)
-            remaining = await _copy_upload(template, template_path, MAX_BYTES)
+            if stored_template is not None:
+                template_path = workspace / "template" / (stored_schema.template_name or "template.pptx")
+                template_path.parent.mkdir(parents=True, exist_ok=True)
+                template_size = stored_template.stat().st_size
+                if template_size <= 0 or template_size > MAX_BYTES:
+                    raise HTTPException(413, f"上传总量上限为 {MAX_TOTAL_MB} MiB。")
+                await asyncio.to_thread(shutil.copyfile, stored_template, template_path)
+                await asyncio.to_thread(
+                    shutil.copyfile,
+                    stored_template.parent / "template_profile.json",
+                    directory / "template_schema.json",
+                )
+                remaining = MAX_BYTES - template_size
+            else:
+                template_path = workspace / "template" / _filename(template)
+                remaining = await _copy_upload(template, template_path, MAX_BYTES)
             await asyncio.to_thread(_check_template, template_path)
             paths = []
             for number, upload in enumerate(uploads, start=1):
@@ -891,6 +1047,54 @@ async def job_status(job_id: str, request: Request):
         return manager.get(job_id).payload()
 
 
+@app.get("/api/jobs/{job_id}/events")
+async def job_events(job_id: str, request: Request):
+    manager: TrialJobs = request.app.state.jobs
+    with manager.lock:
+        manager.get(job_id)
+
+    async def event_stream():
+        previous = None
+        heartbeat_at = time.monotonic()
+        while True:
+            if await request.is_disconnected():
+                break
+            with manager.lock:
+                try:
+                    payload = manager.get(job_id).payload()
+                except HTTPException:
+                    yield 'event: error\ndata: {"detail":"任务已过期或不存在"}\n\n'
+                    break
+            signature = (
+                payload["status"],
+                payload["workflow_state"],
+                payload["stage"],
+                payload["progress"],
+            )
+            if signature != previous:
+                previous = signature
+                heartbeat_at = time.monotonic()
+                data = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+                yield f"event: snapshot\ndata: {data}\n\n"
+            elif time.monotonic() - heartbeat_at >= 15:
+                heartbeat_at = time.monotonic()
+                yield ": heartbeat\n\n"
+            if payload["status"] in {"completed", "failed"}:
+                yield "event: done\ndata: {}\n\n"
+                break
+            await asyncio.sleep(0.75)
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+            "Connection": "keep-alive",
+        },
+    )
+
+
 def _plan_payload(job: Job, plan: SlidePlan) -> dict:
     return {
         "job_id": job.job_id,
@@ -913,6 +1117,7 @@ def _plan_payload(job: Job, plan: SlidePlan) -> dict:
                 "template_slide_index": page.template_slide_index,
                 "layout_archetype": page.layout_archetype,
                 "visual_route": page.visual_route,
+                "diagram_spec": page.diagram_spec.model_dump(mode="json") if page.diagram_spec else None,
                 "section_idx": page.section_idx,
                 "speaker_notes": page.speaker_notes,
             }
@@ -938,49 +1143,100 @@ async def job_plan(job_id: str, request: Request):
 
 
 @app.post("/api/jobs/{job_id}/confirm", status_code=202)
+@app.post("/api/jobs/{job_id}/confirm-outline", status_code=202)
 async def confirm_job(job_id: str, body: ConfirmPlanRequest, request: Request):
     manager: TrialJobs = request.app.state.jobs
-    with manager.lock:
-        job = manager.get(job_id)
-        if job.status != "awaiting_confirmation":
-            raise HTTPException(409, "当前任务不在大纲确认阶段。")
-    try:
-        plan = SlidePlan.model_validate_json(
-            (job.directory / "slide_plan.json").read_bytes()
-        )
-        plan = apply_plan_edits(plan, body)
-        (job.directory / "slide_plan.json").write_text(
-            plan.model_dump_json(indent=2), encoding="utf-8"
-        )
-    except (OSError, ValueError) as exc:
-        raise HTTPException(400, str(exc)) from exc
-    manager.queue_resume(job, "已确认大纲，开始生成与质检")
-    return _plan_payload(job, plan)
+    with manager.get_job_lock(job_id):
+        with manager.lock:
+            job = manager.get(job_id)
+            if job.status != "awaiting_confirmation":
+                raise HTTPException(409, "当前任务不在大纲确认阶段。")
+        try:
+            plan = SlidePlan.model_validate_json(
+                (job.directory / "slide_plan.json").read_bytes()
+            )
+            plan = apply_plan_edits(plan, body)
+            (job.directory / "slide_plan.json").write_text(
+                plan.model_dump_json(indent=2), encoding="utf-8"
+            )
+        except (OSError, ValueError) as exc:
+            raise HTTPException(400, str(exc)) from exc
+        manager.queue_resume(job, "已确认大纲，开始生成与质检")
+        return _plan_payload(job, plan)
+
+
+def _apply_repaint_request(
+    manager: TrialJobs,
+    job_id: str,
+    page_number: int,
+    action: RepairAction,
+) -> dict:
+    with manager.get_job_lock(job_id):
+        with manager.lock:
+            job = manager.get(job_id)
+            if job.status not in {"awaiting_confirmation", "completed"}:
+                raise HTTPException(409, "页面正在生成或质检，请完成后再重绘。")
+        try:
+            schema = TemplateSchema.model_validate_json(
+                (job.directory / "template_schema.json").read_bytes()
+            )
+            plan = SlidePlan.model_validate_json(
+                (job.directory / "slide_plan.json").read_bytes()
+            )
+            body = RepaintRequest(page_number=page_number, action=action)
+            plan = apply_repaint(plan, schema, body)
+            (job.directory / "slide_plan.json").write_text(
+                plan.model_dump_json(indent=2), encoding="utf-8"
+            )
+        except (OSError, ValueError) as exc:
+            raise HTTPException(400, str(exc)) from exc
+        if job.status == "completed":
+            manager.queue_resume(job, f"正在执行第 {page_number} 页快捷重绘")
+        return _plan_payload(job, plan)
 
 
 @app.post("/api/jobs/{job_id}/repaint", status_code=202)
 async def repaint_page(job_id: str, body: RepaintRequest, request: Request):
-    manager: TrialJobs = request.app.state.jobs
-    with manager.lock:
-        job = manager.get(job_id)
-        if job.status not in {"awaiting_confirmation", "completed"}:
-            raise HTTPException(409, "页面正在生成或质检，请完成后再重绘。")
-    try:
-        schema = TemplateSchema.model_validate_json(
-            (job.directory / "template_schema.json").read_bytes()
+    return _apply_repaint_request(
+        request.app.state.jobs,
+        job_id,
+        body.page_number,
+        body.action,
+    )
+
+
+@app.post("/api/jobs/{job_id}/slides/{slide_idx}/regenerate", status_code=202)
+async def regenerate_slide(
+    job_id: str,
+    slide_idx: int,
+    body: RegenerateSlideRequest,
+    request: Request,
+):
+    if slide_idx < 0:
+        raise HTTPException(400, "幻灯片序号必须从 0 开始。")
+    instruction = body.instruction.strip()
+    action: RepairAction
+    if re.search(r"精简|缩短|压缩|变短", instruction):
+        action = "trim_text_25pct"
+    elif re.search(r"字号|缩小|字体", instruction):
+        action = "shrink_font_2pt"
+    elif re.search(r"换图|图表|视觉|图片", instruction):
+        action = "regenerate_visual"
+    elif re.search(r"版式|布局", instruction):
+        action = "switch_layout"
+    elif re.search(r"导航|高亮", instruction):
+        action = "fix_nav_highlight"
+    else:
+        raise HTTPException(
+            422,
+            "暂不支持此修改。可尝试：精简文案、缩小字号、换图、更换版式或修复导航。",
         )
-        plan = SlidePlan.model_validate_json(
-            (job.directory / "slide_plan.json").read_bytes()
-        )
-        plan = apply_repaint(plan, schema, body)
-        (job.directory / "slide_plan.json").write_text(
-            plan.model_dump_json(indent=2), encoding="utf-8"
-        )
-    except (OSError, ValueError) as exc:
-        raise HTTPException(400, str(exc)) from exc
-    if job.status == "completed":
-        manager.queue_resume(job, f"正在执行第 {body.page_number} 页快捷重绘")
-    return _plan_payload(job, plan)
+    return _apply_repaint_request(
+        request.app.state.jobs,
+        job_id,
+        slide_idx + 1,
+        action,
+    )
 
 
 @app.get("/api/jobs/{job_id}/download")

@@ -147,7 +147,7 @@ python -m src.main generate \
 
 ## 私有上传试用
 
-上传工作台采用四屏流程：素材体检 → 大纲确认 → 构建质检 → 预览交付。大纲阶段可逐页调整版式原型、四轨视觉路线和逐页讲稿开关；交付页提供“精简文案 25%”“切换图表/换图”“更换版式”三个快捷重绘动作。产物仍由原生 PPTX 构建器生成。
+上传工作台采用四屏流程：素材体检 → 大纲确认 → 构建质检 → 预览交付。大纲阶段可逐页调整版式原型、五轨视觉路线和逐页讲稿开关；交付页提供“精简文案 25%”“切换图表/换图”“更换版式”三个快捷动作，以及自然语言局部修改。产物仍由原生 PPTX 构建器生成。
 
 ```bash
 python -m pip install -e '.[web,test]'
@@ -169,18 +169,43 @@ Windows PowerShell 可直接运行：
 | 接口 | 用途 |
 | --- | --- |
 | `GET /api/templates` | 模板健康摘要、广告页与占位图清理统计 |
+| `POST /api/templates/upload` | 上传模板、生成健康档案并返回可复用 `template_id` |
+| `POST /api/jobs` | 上传资料并创建任务；也可使用 `template_id` 替代重复上传模板 |
 | `GET /api/jobs/{id}/plan` | 获取待确认大纲、版式、视觉路线与讲稿 |
+| `GET /api/jobs/{id}/events` | SSE 阶段进度、快照重连和终态通知 |
 | `POST /api/jobs/{id}/confirm` | 提交大纲修改并继续构建 |
+| `POST /api/jobs/{id}/confirm-outline` | `confirm` 的标准接口别名 |
 | `POST /api/jobs/{id}/repaint` | 对指定页面执行快捷重绘 |
+| `POST /api/jobs/{id}/slides/{idx}/regenerate` | 按自然语言要求执行单页重绘，索引从 0 开始 |
 
-## V1.0 质量引擎
+## V1.1 质量引擎
 
 - `src/template_analyzer.py`：商业模板清洗、严格槽位预算、主题色、重复导航识别、占位图哈希、真实尾页定位。
+- `src/ingestors/pdf_ingestor.py`：PDF 正文、原生表格、嵌入图片与图注锚点矢量图裁切。
 - `src/distiller.py`：长文、多页或多文件资料的条件提炼；数值指标保留原文、页码和逐字账本。
-- `src/visual_pipeline.py`：原论文图、原生表/图、300 DPI 科研图、AI/本地概念插图四轨路由，并生成中文讲稿。
+- `src/visual_pipeline.py`：原论文图、原生表/图、300 DPI 科研图、原生可编辑图示、AI/本地概念插图五轨路由，并生成中文讲稿。
+- `core/diagram_compiler.py`：把流程图、纵向分层、对比栏和 2×2 矩阵编译为原生 PowerPoint 形状与连接器。
+- `core/svg_slot_injector.py`：接入 MIT 许可的 `hugohe3/ppt-master` SVG→DrawingML 编译器，将 SVG 局部注入现有模板并迁移形状 ID、媒体关系和组合边界。
+- `core/icon_service.py`：检索 12,000+ 上游 SVG 图标，支持中文关键词、动态染色和原生矢量图标注入。
 - `core/chart_sandbox.py`：四类确定性图表。安装 `matplotlib` 时使用出版级模板；Python 3.14 等无可用轮子的环境自动使用 Pillow 300 DPI 渲染器。
 - `core/hero_visual.py`：OpenAI 兼容概念图接口；无 Key、超时或接口异常时自动生成同色系本地概念卡。
 - `core/qc_reflector.py`：PPTX 重载、残留词、标题截断、占位图哈希、导航高亮和碎词门禁；最多两轮 Contact Sheet 视觉反思。
+- `web/app.py`：SSE 进度、模板健康档案复用、任务级写锁、失败状态保留和安全上传边界。
+
+当前部署仍是 FastAPI + 进程内线程工作队列。Redis/ARQ、React/Vite 客户端和跨云模型 Failover 属于后续平台化迁移项；单实例 Railway 试用环境使用当前实现即可完成上传、规划、人工确认、生成、质检和下载。
+
+### PPT Master 第三方资产
+
+第三方源码和 SVG 原始资产不提交到主仓库。首次检出后运行：
+
+```powershell
+.\.venv\Scripts\python.exe scripts\vendor_ppt_master.py
+.\.venv\Scripts\python.exe scripts\sync_ppt_master_icons.py
+```
+
+图标索引和 MIT 许可证会进入版本控制；`third_party/` 与
+`assets/icons/raw/` 由同步脚本按需重建。GitHub Actions 的镜像发布流程会在
+Docker 构建前自动执行图标同步。
 
 完整回归：
 

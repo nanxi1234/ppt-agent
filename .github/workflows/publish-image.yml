@@ -16,6 +16,14 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v4
 
+      - name: Sync PPT Master icon assets
+        run: |
+          git clone --depth 1 --filter=blob:none --sparse \
+            https://github.com/hugohe3/ppt-master.git third_party/ppt-master
+          git -C third_party/ppt-master sparse-checkout set \
+            skills/ppt-master/templates/icons
+          python3 scripts/sync_ppt_master_icons.py
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 

@@ -1,6 +1,7 @@
 .git
 .gitignore
 .venv
+third_party
 __pycache__
 **/__pycache__
 *.pyc

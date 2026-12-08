@@ -9,6 +9,7 @@ const ROUTES = {
   paper_figure: "原论文高清图",
   native_table_or_chart: "原生表格 / 图表",
   sandbox_chart: "300 DPI 科研图",
+  editable_diagram: "原生可编辑图示",
   ai_concept_illustration: "AI 概念插图",
 };
 const LAYOUTS = {
@@ -237,6 +238,7 @@ async function initialize() {
   $("load-demo").addEventListener("click", loadDemo);
   $("job-form").addEventListener("submit", submitJob);
   $("confirm-outline").addEventListener("click", confirmOutline);
+  $("apply-refine").addEventListener("click", applyNaturalRefine);
   $("back-upload").addEventListener("click", () => setScreen("upload"));
   $("new-job").addEventListener("click", resetApp);
   $("prev-slide").addEventListener("click", () => choosePreview(state.currentPage - 1));
@@ -279,7 +281,10 @@ function updateTemplateProfile(template) {
   $("health-genre").textContent = `${template.genre_slides_skipped} 页跳过`;
   $("health-stock").textContent = `${template.stock_photos_to_replace} 张替换`;
   $("health-nav").textContent = `${template.navigation_items} 项同步`;
-  $("profile-score-value").textContent = template.grade === "A" ? "96" : template.grade === "B" ? "88" : "76";
+  $("profile-score-value").textContent = String(template.score ?? (template.grade === "A" ? 96 : template.grade === "B" ? 88 : 76));
+  if (template.warnings?.length) {
+    document.querySelector(".profile-note").textContent = template.warnings[0];
+  }
 }
 
 function loadDemo() {
@@ -511,6 +516,13 @@ async function runDemoBuild() {
 }
 
 async function pollUntil(jobId, stopStates) {
+  if (typeof EventSource !== "undefined" && !sessionStorage.getItem(ACCESS_TOKEN_KEY)) {
+    try {
+      return await streamUntil(jobId, stopStates);
+    } catch (error) {
+      appendLog("实时连接中断，切换到状态轮询");
+    }
+  }
   let lastState = "";
   for (;;) {
     const job = await fetchJson(`/api/jobs/${jobId}`);
@@ -525,6 +537,35 @@ async function pollUntil(jobId, stopStates) {
     if (stopStates.has(job.workflow_state) || stopStates.has(job.status)) return job;
     await sleep(1100);
   }
+}
+
+function streamUntil(jobId, stopStates) {
+  return new Promise((resolve, reject) => {
+    const source = new EventSource(`/api/jobs/${jobId}/events`);
+    let settled = false;
+    const finish = (callback, value) => {
+      if (settled) return;
+      settled = true;
+      source.close();
+      callback(value);
+    };
+    source.addEventListener("snapshot", (event) => {
+      const job = JSON.parse(event.data);
+      state.job = job;
+      updateWorkflow(job.workflow_state);
+      $("build-stage").textContent = job.stage || "正在处理…";
+      appendLog(job.stage || job.workflow_state);
+      if (job.status === "failed") {
+        finish(reject, new Error(job.error || "生成任务失败。"));
+      } else if (stopStates.has(job.workflow_state) || stopStates.has(job.status)) {
+        finish(resolve, job);
+      }
+    });
+    source.addEventListener("done", () => {
+      if (!settled) finish(reject, new Error("实时连接结束，任务状态不完整。"));
+    });
+    source.onerror = () => finish(reject, new Error("SSE_CONNECTION_LOST"));
+  });
 }
 
 function updateWorkflow(current, overrideProgress) {
@@ -669,6 +710,35 @@ async function repaint(action) {
     toast(state.job.status === "completed" ? "已提交重绘并重新构建" : "快捷重绘已应用");
   } catch (error) {
     toast(error.message);
+  }
+}
+
+async function applyNaturalRefine() {
+  const input = $("refine-instruction");
+  const instruction = input.value.trim();
+  if (!instruction || !state.job?.job_id || state.demo) {
+    toast("请输入具体的修改要求");
+    return;
+  }
+  const button = $("apply-refine");
+  button.disabled = true;
+  state.busy = true;
+  try {
+    await fetchJson(`/api/jobs/${state.job.job_id}/slides/${state.currentPage}/regenerate`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ instruction }),
+    });
+    toast("正在应用局部修改并重新构建");
+    const done = await pollUntil(state.job.job_id, new Set(["DONE"]));
+    state.previews = done.previews || state.previews;
+    await showDelivery(done);
+    input.value = "";
+  } catch (error) {
+    toast(error.message);
+  } finally {
+    state.busy = false;
+    button.disabled = false;
   }
 }
 

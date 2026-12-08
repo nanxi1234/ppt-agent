@@ -21,6 +21,10 @@ from pptx.parts.slide import SlidePart
 from pptx.shapes.group import GroupShape
 from pptx.util import Emu, Pt
 
+from core.diagram_compiler import compile_diagram
+from core.icon_service import inject_icon_into_slide
+from core.svg_slot_injector import inject_svg_into_slide_slot
+
 from .layout_audit import estimate_table_rendered_bounds
 from .models import FitMode, ImageFill, SlidePlan, SourceBundle, TableFill, TemplateSchema, TextFill
 from .pptx_geometry import walk_slide_shapes
@@ -591,6 +595,48 @@ def build_pptx(
         clones.append(slide)
         first_clone_by_part.setdefault(source.part, slide)
         slots = {slot.slot_id: slot for slot in schema_slides[index].slots}
+        diagram_spec = page.diagram_spec if page.visual_route == "editable_diagram" else None
+        svg_content = page.svg_content if page.visual_route == "editable_diagram" else None
+        has_diagram = diagram_spec is not None or bool(svg_content)
+        diagram_slot = None
+        if has_diagram:
+            diagram_slot = max(
+                (
+                    slot for slot in slots.values()
+                    if slot.slot_type == "image" and slot.bounds_emu
+                ),
+                key=lambda slot: slot.bounds_emu[2] * slot.bounds_emu[3],
+                default=None,
+            )
+        diagram_bounds = None
+        if has_diagram:
+            if diagram_slot is not None:
+                diagram_bounds = diagram_slot.bounds_emu
+                target = find_shape_by_path(
+                    slide,
+                    diagram_slot.group_path,
+                    diagram_slot.shape_id,
+                )
+                _discard_shape(target)
+            else:
+                title_bottoms = [
+                    slot.bounds_emu[1] + slot.bounds_emu[3]
+                    for slot in slots.values()
+                    if slot.bounds_emu
+                    and (slot.role == "slide_title" or slot.slot_role == "title")
+                ]
+                left = int(prs.slide_width * 0.08)
+                top = max(
+                    int(prs.slide_height * 0.20),
+                    (max(title_bottoms) if title_bottoms else 0) + int(prs.slide_height * 0.04),
+                )
+                bottom = int(prs.slide_height * 0.92)
+                diagram_bounds = (
+                    left,
+                    top,
+                    int(prs.slide_width * 0.84),
+                    max(1, bottom - top),
+                )
         protected_addresses = {
             (slot.shape_id, tuple(slot.group_path))
             for slot in slots.values()
@@ -607,6 +653,8 @@ def build_pptx(
                 continue
             _discard_shape(find_shape_by_path(slide, item.group_path, item.shape_id))
         for slot_id, slot in slots.items():
+            if diagram_slot is not None and slot_id == diagram_slot.slot_id:
+                continue
             if not slot.writable:
                 continue
             fill = page.slot_fills.get(slot_id)
@@ -637,6 +685,32 @@ def build_pptx(
                 replace_picture(shape, Path(images[fill.image_id].local_path), fill.fit_mode)
             elif schema.layout_revision:
                 _discard_shape(shape)
+        if has_diagram and diagram_bounds is not None:
+            for shape, _, _ in list(walk_slide_shapes(slide.shapes)):
+                if shape.has_chart or shape.has_table:
+                    _discard_shape(shape)
+            palette = [
+                color for name, color in schema.theme_colors.items()
+                if name in {"accent1", "accent2", "accent3", "dk2", "lt2"}
+            ]
+            if diagram_spec is not None:
+                compile_diagram(slide, diagram_spec, diagram_bounds, palette)
+            elif svg_content:
+                inject_svg_into_slide_slot(
+                    slide,
+                    svg_content,
+                    *diagram_bounds,
+                    theme_palette=schema.theme_colors,
+                )
+        for icon in page.icon_placements:
+            inject_icon_into_slide(
+                slide,
+                icon.query_or_id,
+                icon.left_in,
+                icon.top_in,
+                icon.size_in,
+                icon.color_hex,
+            )
         sync_navigation(
             slide,
             schema_slides[index],

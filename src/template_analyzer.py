@@ -22,6 +22,7 @@ from .llm_client import ModelClient, ModelError
 from .models import (
     ShapeAddress,
     TemplateCleaningSummary,
+    TemplateHealthReport,
     TemplateNavigation,
     TemplateNavigationItem,
     TemplatePair,
@@ -59,7 +60,7 @@ _ABBREVIATION_DEFINITION = re.compile(
 _COPYRIGHT = re.compile(r"^(?:©|copyright\b|版权所有)", re.I)
 _DATA_NOTE = re.compile(r"^(?:数据(?:以|按)|data (?:are )?(?:presented|shown|reported)\b).*(?:[nN]\s*[=(（]|[%％])", re.I | re.S)
 _AXIS_TICK = re.compile(r"[+−-]?\d+(?:\.\d+)?[%％]?")
-_LAYOUT_REVISION = 13
+_LAYOUT_REVISION = 14
 _AGENDA_NUMBER = re.compile(r"0?([1-9]\d?)")
 _CLOSING_TEXT = re.compile(r"感谢|谢谢(?:聆听|观看)|thanks for (?:listening|watching)", re.I)
 _REAL_CLOSING = re.compile(
@@ -312,6 +313,71 @@ def _read_theme_colors(template_path: Path) -> dict[str, str]:
         if system_node is not None and system_node.get("lastClr"):
             colors[name] = f"#{system_node.get('lastClr').upper()}"
     return colors
+
+
+def _read_theme_fonts(template_path: Path) -> dict[str, str]:
+    namespace = {"a": "http://schemas.openxmlformats.org/drawingml/2006/main"}
+    try:
+        with ZipFile(template_path) as archive:
+            names = [
+                name for name in archive.namelist()
+                if name.startswith("ppt/theme/theme") and name.endswith(".xml")
+            ]
+            if not names:
+                return {}
+            root = etree.fromstring(archive.read(sorted(names)[0]))
+    except (OSError, KeyError, etree.XMLSyntaxError):
+        return {}
+    fonts: dict[str, str] = {}
+    for role in ("major", "minor"):
+        node = root.find(f".//a:fontScheme/a:{role}Font", namespaces=namespace)
+        if node is None:
+            continue
+        for script, suffix in (("latin", "latin"), ("ea", "east_asian"), ("cs", "complex_script")):
+            child = node.find(f"a:{script}", namespaces=namespace)
+            if child is not None and child.get("typeface"):
+                fonts[f"{role}_{suffix}"] = child.get("typeface")
+    return fonts
+
+
+def _health_report(
+    slides: list[TemplateSlideSchema],
+    navigation,
+    cleaning: TemplateCleaningSummary,
+    theme_fonts: dict[str, str],
+) -> TemplateHealthReport:
+    usable = [slide for slide in slides if slide.usable]
+    layouts = sorted({slide.layout_type for slide in usable if slide.layout_type != "static"})
+    warnings: list[str] = []
+    score = 100
+    if not navigation.items:
+        warnings.append("未识别到可同步的章节导航")
+        score -= 12
+    if cleaning.closing_slide_index is None:
+        warnings.append("未定位到真实致谢尾页")
+        score -= 18
+    if not any("table" in slide.supported_elements for slide in usable):
+        warnings.append("模板缺少可编辑表格版式")
+        score -= 8
+    if not any("image" in slide.supported_elements for slide in usable):
+        warnings.append("模板缺少可替换图片槽位")
+        score -= 8
+    if len(usable) < 3:
+        warnings.append("可用内容版式少于 3 个")
+        score -= 20
+    if not theme_fonts:
+        warnings.append("未解析到主题字体，跨端可能发生字宽漂移")
+        score -= 7
+    score = max(0, min(100, score))
+    grade = "A" if score >= 85 else "B" if score >= 65 else "C"
+    return TemplateHealthReport(
+        grade=grade,
+        score=score,
+        slide_count=len(slides),
+        usable_slide_count=len(usable),
+        available_layouts=layouts,
+        warnings=warnings,
+    )
 
 
 def _archetype_for_layout(layout: str, slots: list[TemplateSlot]) -> str:
@@ -889,6 +955,7 @@ def analyze_template(
     width, height = int(prs.slide_width), int(prs.slide_height)
     trees = [list(walk_slide_shapes(slide.shapes)) for slide in prs.slides]
     theme_colors = _read_theme_colors(template_path)
+    theme_fonts = _read_theme_fonts(template_path)
     repeated: Counter[str] = Counter()
     repeated_footers: Counter[str] = Counter()
     for tree in trees:
@@ -1020,6 +1087,12 @@ def analyze_template(
         replaceable_stock_photo_count=replaceable_stock_photo_count,
         closing_slide_index=closing_slide_index,
     )
+    health_report = _health_report(
+        slides,
+        navigation,
+        cleaning,
+        theme_fonts,
+    )
 
     schema = TemplateSchema(
         template_name=template_path.name, template_sha256=digest,
@@ -1027,8 +1100,10 @@ def analyze_template(
         layout_revision=_LAYOUT_REVISION,
         audience_scene=audience_scene,
         theme_colors=theme_colors,
+        theme_fonts=theme_fonts,
         navigation=navigation,
         cleaning=cleaning,
+        health_report=health_report,
     )
     output_path.parent.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(dir=output_path.parent, delete=False) as handle:

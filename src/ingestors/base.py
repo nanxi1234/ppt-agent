@@ -6,6 +6,7 @@ from hashlib import md5
 from io import BytesIO
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+import warnings
 
 from PIL import Image
 
@@ -95,16 +96,21 @@ class IngestContext:
             return existing.image_id
 
         try:
-            with Image.open(BytesIO(data)) as image:
-                width, height = image.size
-                if image.getexif().get(274, 1) in (5, 6, 7, 8):
-                    width, height = height, width
-                extension = {"JPEG": "jpg", "PNG": "png", "WEBP": "webp", "BMP": "bmp",
-                             "GIF": "gif", "TIFF": "tiff"}.get(image.format)
-            with Image.open(BytesIO(data)) as image:
-                image.verify()
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", Image.DecompressionBombWarning)
+                with Image.open(BytesIO(data)) as image:
+                    width, height = image.size
+                    if image.getexif().get(274, 1) in (5, 6, 7, 8):
+                        width, height = height, width
+                    extension = {"JPEG": "jpg", "PNG": "png", "WEBP": "webp", "BMP": "bmp",
+                                 "GIF": "gif", "TIFF": "tiff"}.get(image.format)
+                with Image.open(BytesIO(data)) as image:
+                    image.verify()
         except (OSError, SyntaxError, ValueError, Image.DecompressionBombError):
             self.warn("无法读取内嵌或下载的图片")
+            return None
+        if width * height > 50_000_000:
+            self.warn("已跳过超过 5000 万像素的超大图片")
             return None
         if width < 150 or height < 150 or not 0.16 <= width / height <= 6.0:
             return None

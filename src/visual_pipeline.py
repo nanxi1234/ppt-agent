@@ -230,6 +230,15 @@ class VisualPipeline:
             layout = layouts[page.template_slide_index]
             fills = dict(page.slot_fills)
             image_slots = [slot for slot in layout.slots if slot.slot_type == "image"]
+            if page.visual_route == "editable_diagram" and (
+                page.diagram_spec is not None or page.svg_content
+            ):
+                pages.append(page.model_copy(update={
+                    "slot_fills": fills,
+                    "layout_archetype": layout.visual_archetype,
+                    "speaker_notes": page.speaker_notes or speaker_notes_for_page(page, layout),
+                }))
+                continue
             table_fill = next(
                 (fill for fill in fills.values() if isinstance(fill, TableFill) and fill.rows and fill.headers),
                 None,

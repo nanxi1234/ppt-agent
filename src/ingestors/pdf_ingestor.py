@@ -1,12 +1,15 @@
 """PDF page extraction with rendered-page OCR for sparse image pages."""
 
 from pathlib import Path
+import re
 
 import pymupdf
 
 from ..models import MediaUnderstanding
 from ..prompts.media_understanding import SCAN_PROMPT
 from .base import BaseIngestor, IngestContext
+
+_FIGURE_CAPTION = re.compile(r"^\s*(?:图|figure|fig\.?)\s*\d+", re.I)
 
 
 def _table_assets(page: pymupdf.Page, title: str, ctx: IngestContext) -> list[str]:
@@ -58,6 +61,79 @@ def _understand_scan(page: pymupdf.Page, title: str, ctx: IngestContext) -> Medi
         return None
 
 
+def _caption_figure_assets(
+    page: pymupdf.Page,
+    title: str,
+    ctx: IngestContext,
+) -> list[str]:
+    """Crop vector figures using a nearby Figure N caption as the anchor."""
+    try:
+        blocks = page.get_text("blocks")
+        graphics = [
+            pymupdf.Rect(item["rect"])
+            for item in page.get_drawings()
+            if item.get("rect") is not None
+        ]
+    except Exception as exc:
+        ctx.warn(f"{title} 图注区域提取失败（{type(exc).__name__}）")
+        return []
+    if not graphics:
+        return []
+    page_rect = page.rect
+    page_area = max(1, page_rect.width * page_rect.height)
+    graphics = [
+        rect for rect in graphics
+        if rect.width * rect.height >= page_area * 0.0005
+        and rect.width * rect.height <= page_area * 0.75
+    ]
+    image_ids = []
+    for block in blocks:
+        if len(block) < 7 or block[6] != 0:
+            continue
+        caption = re.sub(r"\s+", " ", str(block[4])).strip()
+        if not _FIGURE_CAPTION.match(caption):
+            continue
+        caption_rect = pymupdf.Rect(block[:4])
+        candidates = [
+            rect for rect in graphics
+            if rect.y1 <= caption_rect.y0 + 6
+            and caption_rect.y0 - rect.y0 <= page_rect.height * 0.55
+            and min(rect.x1, caption_rect.x1) > max(rect.x0, caption_rect.x0)
+        ]
+        if not candidates:
+            continue
+        clip = pymupdf.Rect(candidates[0])
+        for rect in candidates[1:]:
+            clip |= rect
+        pad_x = max(8, page_rect.width * 0.015)
+        pad_y = max(8, page_rect.height * 0.015)
+        clip = pymupdf.Rect(
+            max(page_rect.x0, clip.x0 - pad_x),
+            max(page_rect.y0, clip.y0 - pad_y),
+            min(page_rect.x1, clip.x1 + pad_x),
+            min(caption_rect.y1 + pad_y, clip.y1 + pad_y),
+        )
+        if clip.width < 80 or clip.height < 50:
+            continue
+        scale = min(3.0, 2400 / max(clip.width, clip.height, 1))
+        try:
+            png = page.get_pixmap(
+                matrix=pymupdf.Matrix(scale, scale),
+                clip=clip,
+                alpha=False,
+            ).tobytes("png")
+            image_id = ctx.add_image(
+                png,
+                caption=caption[:240],
+                description="从 PDF 图注锚点裁切的原始矢量图",
+            )
+            if image_id:
+                image_ids.append(image_id)
+        except Exception as exc:
+            ctx.warn(f"{title} 图注裁切失败（{type(exc).__name__}）")
+    return image_ids
+
+
 class PdfIngestor(BaseIngestor):
     source_type = "pdf"
 
@@ -97,6 +173,8 @@ class PdfIngestor(BaseIngestor):
                             image_ids.append(image_id)
                     except Exception as exc:
                         ctx.warn(f"{title} 图片保存失败（{type(exc).__name__}）")
+                if not images:
+                    image_ids.extend(_caption_figure_assets(page, title, ctx))
                 ctx.add_section(
                     title,
                     text,

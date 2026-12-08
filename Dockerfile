@@ -6,12 +6,14 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONPATH=/app \
     PORT=3000 \
     PPT_TRIAL_JOB_DIR=/tmp/ppt-agent-jobs \
+    PPT_TEMPLATE_DIR=/tmp/ppt-agent-templates \
     PPT_TRIAL_RETENTION_SECONDS=3600
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libreoffice-impress \
     poppler-utils \
     fonts-noto-cjk \
+    libcairo2 \
     ffmpeg \
     && rm -rf /var/lib/apt/lists/*
 
@@ -22,10 +24,11 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY core ./core
 COPY src ./src
 COPY web ./web
+COPY assets ./assets
 
 RUN useradd --create-home --uid 10001 appuser \
-    && mkdir -p /tmp/ppt-agent-jobs \
-    && chown -R appuser:appuser /app /tmp/ppt-agent-jobs
+    && mkdir -p /tmp/ppt-agent-jobs /tmp/ppt-agent-templates \
+    && chown -R appuser:appuser /app /tmp/ppt-agent-jobs /tmp/ppt-agent-templates
 
 USER appuser
 

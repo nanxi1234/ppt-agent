@@ -66,7 +66,12 @@ class ModelClient:
                 failure = exc
             if attempt + 1 < self.attempts:
                 self._sleep(2**attempt)
-        raise ModelError(f"{kind.upper()} 请求在 {self.attempts} 次尝试后失败（{type(failure).__name__}）") from failure
+        detail = str(failure).strip().replace("\n", " ")
+        detail = f"：{detail[:240]}" if detail else ""
+        raise ModelError(
+            f"{kind.upper()} 请求在 {self.attempts} 次尝试后失败"
+            f"（{type(failure).__name__}{detail}）"
+        ) from failure
 
     def complete(
         self,
@@ -97,9 +102,10 @@ class ModelClient:
             # DeepSeek's Chat Completions supports JSON mode, with schemas validated locally.
             formats = [{"type": "json_object"}]
         format_index = 0
+        validation_feedback = ""
 
         def request() -> T:
-            nonlocal format_index
+            nonlocal format_index, validation_feedback
             while True:
                 try:
                     kwargs = {}
@@ -107,7 +113,20 @@ class ModelClient:
                         kwargs["response_format"] = formats[format_index]
                     if endpoint.is_deepseek:
                         kwargs["extra_body"] = {"thinking": {"type": "disabled"}}
-                    result = client.chat.completions.create(model=endpoint.model, messages=messages, **kwargs)
+                    attempt_messages = list(messages)
+                    if validation_feedback:
+                        attempt_messages.append({
+                            "role": "user",
+                            "content": (
+                                "上一次输出未通过结构化校验。请修正后重新输出完整 JSON。"
+                                f"\n校验错误：{validation_feedback[:1500]}"
+                            ),
+                        })
+                    result = client.chat.completions.create(
+                        model=endpoint.model,
+                        messages=attempt_messages,
+                        **kwargs,
+                    )
                     break
                 except BadRequestError as exc:
                     message = str(exc).lower()
@@ -117,8 +136,15 @@ class ModelClient:
                         raise
                     format_index += 1
             if not result.choices or not isinstance(result.choices[0].message.content, str):
+                validation_feedback = "模型没有返回 JSON 文本。"
                 raise ValueError("模型没有返回 JSON 文本")
-            return response_model.model_validate_json(_message_json(result.choices[0].message.content))
+            try:
+                return response_model.model_validate_json(
+                    _message_json(result.choices[0].message.content)
+                )
+            except (ValidationError, ValueError) as exc:
+                validation_feedback = str(exc)
+                raise
 
         try:
             return self._retry(request, kind)

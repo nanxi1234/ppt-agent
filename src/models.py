@@ -49,7 +49,14 @@ VisualRoute: TypeAlias = Literal[
     "paper_figure",
     "native_table_or_chart",
     "sandbox_chart",
+    "editable_diagram",
     "ai_concept_illustration",
+]
+DiagramKind: TypeAlias = Literal[
+    "horizontal_flow",
+    "vertical_layers",
+    "compare_columns",
+    "matrix_2x2",
 ]
 RepairAction: TypeAlias = Literal[
     "trim_text_25pct",
@@ -124,6 +131,15 @@ class TemplateCleaningSummary(Contract):
     closing_slide_index: NonNegativeInt | None = None
 
 
+class TemplateHealthReport(Contract):
+    grade: Literal["A", "B", "C"] = "C"
+    score: Annotated[int, Field(ge=0, le=100)] = 0
+    slide_count: NonNegativeInt = 0
+    usable_slide_count: NonNegativeInt = 0
+    available_layouts: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+
+
 class TemplateSlideSchema(Contract):
     template_slide_index: NonNegativeInt
     layout_type: Identifier
@@ -148,10 +164,12 @@ class TemplateSchema(Contract):
     slides: list[TemplateSlideSchema]
     layout_revision: NonNegativeInt = 0
     audience_scene: str = "paper_group_meeting"
-    profile_version: Literal["1.0"] = "1.0"
+    profile_version: Literal["1.0", "1.1"] = "1.1"
     theme_colors: dict[str, str] = Field(default_factory=dict)
+    theme_fonts: dict[str, str] = Field(default_factory=dict)
     navigation: TemplateNavigation = Field(default_factory=TemplateNavigation)
     cleaning: TemplateCleaningSummary = Field(default_factory=TemplateCleaningSummary)
+    health_report: TemplateHealthReport = Field(default_factory=TemplateHealthReport)
 
 
 TemplateProfile: TypeAlias = TemplateSchema
@@ -268,6 +286,24 @@ class TableFill(Contract):
 SlotFill = Annotated[TextFill | ImageFill | TableFill, Field(discriminator="type")]
 
 
+class DiagramItem(Contract):
+    title: Identifier
+    detail: str = ""
+
+
+class DiagramSpec(Contract):
+    kind: DiagramKind
+    items: list[DiagramItem] = Field(min_length=2, max_length=8)
+
+
+class IconPlacement(Contract):
+    query_or_id: Identifier
+    left_in: PositiveFloat
+    top_in: Annotated[float, Field(ge=0)]
+    size_in: PositiveFloat
+    color_hex: Identifier
+
+
 class SlidePagePlan(Contract):
     page_number: PositiveInt
     template_slide_index: NonNegativeInt
@@ -276,6 +312,9 @@ class SlidePagePlan(Contract):
     section_idx: NonNegativeInt = 0
     section_title: str = ""
     visual_route: VisualRoute = "native_table_or_chart"
+    diagram_spec: DiagramSpec | None = None
+    svg_content: str | None = Field(default=None, max_length=2_000_000)
+    icon_placements: list[IconPlacement] = Field(default_factory=list, max_length=24)
     layout_archetype: LayoutArchetype | None = None
     speaker_notes: str = ""
     font_reductions: dict[Identifier, PositiveFloat] = Field(default_factory=dict)

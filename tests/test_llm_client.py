@@ -32,7 +32,9 @@ def test_schema_failure_retries_and_validates():
     result = client.complete("测试", Answer, kind="vlm", image=b"image")
     assert result == Answer(text="通过")
     assert sdk.chat.completions.create.call_args.kwargs["response_format"]["type"] == "json_schema"
-    assert sdk.chat.completions.create.call_args.kwargs["messages"][-1]["content"][1]["image_url"]["url"].startswith("data:image/png;base64,")
+    messages = sdk.chat.completions.create.call_args.kwargs["messages"]
+    assert messages[1]["content"][1]["image_url"]["url"].startswith("data:image/png;base64,")
+    assert "校验错误" in messages[-1]["content"]
     pause.assert_called_once_with(1)
     sdk.close.assert_called_once()
 

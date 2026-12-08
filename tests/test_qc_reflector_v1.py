@@ -2,6 +2,7 @@ from io import BytesIO
 
 from PIL import Image
 from pptx import Presentation
+from pptx.oxml.ns import qn
 from pptx.util import Inches, Pt
 
 from core.qc_reflector import (
@@ -61,6 +62,24 @@ def test_code_gate_catches_residual_title_stock_photo_and_fragments(tmp_path):
     assert result.unreplaced_stock_photos >= 1
     assert result.fragment_blocks >= 1
     assert picture_slot.image_sha256
+
+
+def test_code_gate_ignores_picture_without_embedded_image(tmp_path):
+    prs = Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    title = slide.shapes.add_textbox(Inches(0.8), Inches(0.5), Inches(8), Inches(0.8))
+    title.text_frame.text = "研究结果"
+    photo = BytesIO()
+    Image.new("RGB", (1200, 700), "#8ab8e8").save(photo, "PNG")
+    photo.seek(0)
+    picture = slide.shapes.add_picture(photo, Inches(1), Inches(1.8), width=Inches(8))
+    picture._element.blipFill.blip.attrib.pop(qn("r:embed"), None)
+    output = tmp_path / "external-picture.pptx"
+    prs.save(output)
+
+    profile = analyze_template(output, tmp_path / "profile.json", no_vlm=True)
+    result = run_code_quality_gate(output, profile)
+    assert result.passed, result.errors
 
 
 def test_contact_sheets_limit_twelve_pages_and_label_each_page():

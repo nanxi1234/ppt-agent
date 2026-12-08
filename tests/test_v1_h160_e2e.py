@@ -86,6 +86,10 @@ def test_h160_profile_cleaning_stock_hash_closing_and_strip(tmp_path):
     stock = _h160_like_template(template)
     profile = analyze_template(template, tmp_path / "profile.json", no_vlm=True)
 
+    assert profile.profile_version == "1.1"
+    assert profile.health_report.slide_count == 30
+    assert profile.health_report.usable_slide_count > 0
+    assert profile.health_report.grade in {"A", "B"}
     assert profile.cleaning.vendor_ad_slides == [29]
     assert profile.cleaning.genre_skipped_slides == [26]
     assert profile.cleaning.closing_slide_index == 28
