@@ -28,8 +28,6 @@ dependencies = [
     "pdf2image>=1.17",
     "av>=14",
     "cairosvg>=2.7,<3",
-    "svglib>=1.5,<2",
-    "reportlab>=4,<5",
     "XlsxWriter>=3,<4",
 ]
 
