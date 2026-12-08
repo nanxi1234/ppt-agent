@@ -37,6 +37,8 @@ PPT_TRIAL_AUTH_TOKEN
 `PPT_TRIAL_ORIGIN` 在首次获得 Render 域名后填写，例如
 `https://ppt-agent-xxxx.onrender.com`。未配置 VLM 时，系统会自动跳过视觉反思但保留代码硬门禁。
 
+如果设置 `PPT_TRIAL_AUTH_TOKEN`，首次打开工作台时页面会提示输入该令牌，并仅保存在当前浏览器会话中。
+
 ## 3. 健康检查
 
 ```powershell

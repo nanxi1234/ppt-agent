@@ -685,7 +685,11 @@ async def lifespan(app: FastAPI):
         sweep.cancel()
         with suppress(asyncio.CancelledError):
             await sweep
-        await asyncio.to_thread(manager.pool.shutdown)
+        await asyncio.to_thread(
+            manager.pool.shutdown,
+            wait=False,
+            cancel_futures=True,
+        )
 
 
 app = FastAPI(title="PPT Agent 文件试用", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
