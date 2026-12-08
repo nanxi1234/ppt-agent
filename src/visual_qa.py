@@ -13,8 +13,8 @@ from .config import Settings
 from core.qc_reflector import ContactSheetReview, review_contact_sheets, run_code_quality_gate
 from .llm_client import ModelClient, ModelError
 from .models import (
-    ImageFill, QAReport, SlidePagePlan, SlidePlan, SourceBundle, TableFill, TemplateSchema,
-    TemplateSlot, TextFill,
+    ImageFill, QAIssue, QAReport, SlidePagePlan, SlidePlan, SourceBundle,
+    TableFill, TemplateSchema, TemplateSlot, TextFill,
 )
 from .layout_audit import LayoutIssue, audit_pptx_layout
 from .planner import numeric_facts

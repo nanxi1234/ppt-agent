@@ -5,12 +5,13 @@ from PIL import Image
 from pptx import Presentation
 from pptx.util import Inches, Pt
 
+from core.qc_reflector import ContactSheetReview, VisualDefect
 from src.models import (
     QAIssue, QAReport, SlidePagePlan, SlidePlan, SourceBundle,
     TemplateSchema, TemplateSlideSchema, TemplateSlot, TextFill,
 )
 from src.rendering import RenderUnavailable
-from src.visual_qa import run_visual_qa
+from src.visual_qa import _contact_sheet_reports, run_visual_qa
 
 
 START = "年度营收在第四季度最终实现增长18.4%，核心客户续约率保持稳定。"
@@ -176,3 +177,26 @@ def test_qa_rejects_mismatched_slot_and_does_not_modify_output(tmp_path, monkeyp
     assert not result.reports
     assert "未知槽位" in result.warnings[0]
     assert Presentation(args[-1]).slides[0].shapes[0].text_frame.text == START
+
+
+def test_contact_sheet_defects_map_to_qa_issues(tmp_path):
+    _, schema, _, plan, _ = make_files(tmp_path)
+    review = ContactSheetReview(
+        overall_pass=False,
+        defects=[VisualDefect(
+            slide_num=1,
+            severity="medium",
+            issue_type="text_overflow",
+            description="正文超出文本框",
+            repair_action="trim_text_25pct",
+        )],
+    )
+    reports, warnings = _contact_sheet_reports(
+        [review],
+        plan,
+        schema,
+    )
+    assert not warnings
+    assert reports[0].issues[0].slot_id == "body"
+    assert reports[0].issues[0].issue_type == "text_overflow"
+    assert "trim_text_25pct" in reports[0].issues[0].suggestion
