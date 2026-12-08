@@ -1,0 +1,27 @@
+services:
+  ppt-agent:
+    build: .
+    ports:
+      - "${PORT:-3000}:3000"
+    env_file:
+      - .env
+    environment:
+      - PORT=3000
+      - PPT_TRIAL_JOB_DIR=/tmp/ppt-agent-jobs
+      - PPT_TRIAL_RETENTION_SECONDS=${PPT_TRIAL_RETENTION_SECONDS:-3600}
+    volumes:
+      - ppt_agent_jobs:/tmp/ppt-agent-jobs
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:3000/healthz', timeout=5)"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+volumes:
+  ppt_agent_jobs:

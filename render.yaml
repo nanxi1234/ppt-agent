@@ -1,0 +1,47 @@
+services:
+  - type: web
+    name: ppt-agent
+    runtime: docker
+    plan: free
+    region: singapore
+    autoDeploy: true
+    healthCheckPath: /healthz
+    envVars:
+      - key: PYTHONUTF8
+        value: "1"
+      - key: PPT_TRIAL_JOB_DIR
+        value: /tmp/ppt-agent-jobs
+      - key: PPT_TRIAL_RETENTION_SECONDS
+        value: "1800"
+      - key: MAX_CONTEXT_CHARS
+        value: "80000"
+      - key: DEFAULT_MAX_QA_ROUNDS
+        value: "2"
+      - key: LLM_BASE_URL
+        value: https://api.deepseek.com
+      - key: LLM_MODEL
+        value: deepseek-flash
+      - key: LLM_API_KEY
+        sync: false
+      - key: VLM_API_KEY
+        sync: false
+      - key: VLM_BASE_URL
+        sync: false
+      - key: VLM_MODEL
+        sync: false
+      - key: STT_API_KEY
+        sync: false
+      - key: STT_BASE_URL
+        sync: false
+      - key: STT_MODEL
+        sync: false
+      - key: HERO_IMAGE_API_KEY
+        sync: false
+      - key: HERO_IMAGE_BASE_URL
+        sync: false
+      - key: HERO_IMAGE_MODEL
+        sync: false
+      - key: PPT_TRIAL_ORIGIN
+        sync: false
+      - key: PPT_TRIAL_AUTH_TOKEN
+        sync: false

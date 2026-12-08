@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0c1d3b">
+  <meta name="description" content="把长篇论文与行业报告整理成可编辑、可追溯、通过出厂质检的汇报 PPT。">
+  <title>PPT Agent · 论文汇报工作台</title>
+  <link rel="stylesheet" href="/static/styles.css">
+  <script src="/static/app.js?v=4" defer></script>
+</head>
+<body>
+  <div class="ambient ambient-a" aria-hidden="true"></div>
+  <div class="ambient ambient-b" aria-hidden="true"></div>
+  <header class="topbar">
+    <a class="brand" href="#" aria-label="PPT Agent 首页">
+      <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+      <span><strong>PPT Agent</strong><small>Research Presentation Studio</small></span>
+    </a>
+    <div class="topbar-right">
+      <span class="service-pill" id="service-status"><i></i>正在检测生成引擎</span>
+      <span class="edition">V1.0</span>
+    </div>
+  </header>
+
+  <main class="app-shell">
+    <nav class="stage-nav" aria-label="四步工作流">
+      <button class="stage-tab is-active" data-screen="upload" type="button">
+        <span>01</span><span><strong>准备素材</strong><small>模板体检</small></span>
+      </button>
+      <button class="stage-tab" data-screen="outline" type="button" disabled>
+        <span>02</span><span><strong>确认大纲</strong><small>版式与视觉</small></span>
+      </button>
+      <button class="stage-tab" data-screen="build" type="button" disabled>
+        <span>03</span><span><strong>生成质检</strong><small>自检与自愈</small></span>
+      </button>
+      <button class="stage-tab" data-screen="delivery" type="button" disabled>
+        <span>04</span><span><strong>预览交付</strong><small>编辑与下载</small></span>
+      </button>
+    </nav>
+
+    <section id="screen-upload" class="screen is-active" aria-labelledby="upload-title">
+      <div class="hero-grid">
+        <div class="hero-copy">
+          <p class="eyebrow">PAPER → PRESENTATION</p>
+          <h1 id="upload-title">把长篇研究，<br><em>收束成一场好汇报。</em></h1>
+          <p class="hero-lead">保留母版与导航结构，自动清洗商业模板噪点，把原论文图表、原生表格、科研图和概念配图放到最合适的位置。</p>
+          <div class="promise-list">
+            <span><i></i>零幻觉数值账本</span>
+            <span><i></i>PPTX 原生可编辑</span>
+            <span><i></i>双层出厂质检</span>
+          </div>
+        </div>
+        <aside class="profile-card" aria-labelledby="profile-title">
+          <div class="profile-head">
+            <span class="mini-label">TEMPLATE HEALTH</span>
+            <strong class="grade" id="template-grade">A+</strong>
+          </div>
+          <h2 id="profile-title">H160 · 论文组会基准母版</h2>
+          <p id="template-name">蓝色渐变左侧导航栏 · 30 页</p>
+          <div class="profile-score"><strong id="profile-score-value">96</strong><span>/ 100<br>开箱可用度</span></div>
+          <dl class="health-grid">
+            <div><dt>广告尾页</dt><dd id="health-ads">3 页剔除</dd></div>
+            <div><dt>体裁页面</dt><dd id="health-genre">3 页跳过</dd></div>
+            <div><dt>占位风景图</dt><dd id="health-stock">2 张替换</dd></div>
+            <div><dt>导航高亮</dt><dd id="health-nav">5 项同步</dd></div>
+          </dl>
+          <p class="profile-note"><span></span>尾页锁定、字体预算与导航槽位均通过结构检查</p>
+        </aside>
+      </div>
+
+      <div class="workspace-grid">
+        <section class="panel source-panel" aria-labelledby="source-title">
+          <div class="panel-head">
+            <div><span class="mini-label">01 · SOURCE</span><h2 id="source-title">添加模板与研究资料</h2></div>
+            <button class="text-button" id="load-demo" type="button">载入示例</button>
+          </div>
+          <form id="job-form" novalidate>
+            <div class="drop-grid">
+              <div class="drop-field">
+                <input id="template-input" type="file" accept=".pptx" hidden>
+                <button class="dropzone" id="template-drop" type="button">
+                  <span class="drop-icon slide-icon" aria-hidden="true"><b>16:9</b></span>
+                  <span><strong>投放 PowerPoint 模板</strong><small id="template-help">.pptx · 沿用原版式和导航</small></span>
+                  <span class="drop-plus" aria-hidden="true">+</span>
+                </button>
+                <ul id="template-files" class="file-list" hidden></ul>
+              </div>
+              <div class="drop-field">
+                <input id="materials-input" type="file" multiple hidden>
+                <button class="dropzone" id="materials-drop" type="button">
+                  <span class="drop-icon paper-icon" aria-hidden="true"><b>PDF</b></span>
+                  <span><strong>添加论文或报告</strong><small id="materials-help">PDF、DOCX、PPTX、表格、图片或 ZIP</small></span>
+                  <span class="drop-plus" aria-hidden="true">+</span>
+                </button>
+                <ul id="material-files" class="file-list" hidden></ul>
+              </div>
+            </div>
+            <div class="form-row">
+              <fieldset class="mode-field">
+                <legend>生成引擎</legend>
+                <label><input type="radio" name="mode" value="local" checked><span>本地骨架</span></label>
+                <label><input type="radio" name="mode" value="model" id="model-mode" disabled><span id="model-label">DeepSeek 规划</span></label>
+              </fieldset>
+              <label class="switch-row"><input id="skip-qa" type="checkbox"><span><strong>跳过视觉复核</strong><small>代码硬门禁仍会执行</small></span></label>
+            </div>
+            <p id="form-error" class="form-error" role="alert" hidden></p>
+            <div class="form-action">
+              <p id="upload-note">建议使用 13–18 页论文汇报，系统会自动控制页面密度。</p>
+              <button class="primary-button" id="submit-job" type="submit" disabled>
+                <span class="button-loader" id="submit-loader" hidden></span>
+                <span id="submit-text">分析并生成大纲</span>
+                <span aria-hidden="true">→</span>
+              </button>
+            </div>
+          </form>
+        </section>
+        <aside class="panel workflow-panel" aria-labelledby="flow-title">
+          <span class="mini-label">BUILT FOR DEFENSE</span>
+          <h2 id="flow-title">从 PDF 到可编辑答辩稿</h2>
+          <ol class="flow-list">
+            <li><span>01</span><div><strong>结构体检</strong><p>识别槽位、导航与商业模板脏数据。</p></div></li>
+            <li><span>02</span><div><strong>证据规划</strong><p>先确定四轨视觉，再生成逐页讲稿。</p></div></li>
+            <li><span>03</span><div><strong>出厂自愈</strong><p>代码门禁与 Contact Sheet 双重复核。</p></div></li>
+          </ol>
+          <div class="cost-note"><span>COST GUARD</span><strong>¥ 0.6</strong><p>单份文稿 API 成本预算上限</p></div>
+        </aside>
+      </div>
+    </section>
+
+    <section id="screen-outline" class="screen" aria-labelledby="outline-title" hidden>
+      <header class="section-head">
+        <div><p class="eyebrow">HUMAN IN THE LOOP</p><h1 id="outline-title">确认汇报大纲</h1><p>先判断每页“讲什么、用什么图、如何承接”，确认后再开始构建。</p></div>
+        <div class="outline-summary"><strong id="outline-count">12</strong><span>页<br>待确认</span></div>
+      </header>
+      <div class="outline-toolbar">
+        <label class="notes-toggle"><input id="enable-notes" type="checkbox" checked><span>为每页生成 120–180 字中文讲稿</span></label>
+        <span id="outline-state">数值账本已锁定 · 可直接调整版式与视觉路线</span>
+      </div>
+      <div id="outline-list" class="outline-list"></div>
+      <div class="sticky-actions">
+        <button class="ghost-button" id="back-upload" type="button">返回素材</button>
+        <div><span>确认后将进入构建与双层质检</span><button class="primary-button" id="confirm-outline" type="button">确认大纲并生成 <b>→</b></button></div>
+      </div>
+    </section>
+
+    <section id="screen-build" class="screen" aria-labelledby="build-title" hidden>
+      <header class="build-head">
+        <div>
+          <p class="eyebrow">FORGE & REFLECT</p>
+          <h1 id="build-title">正在锻造你的汇报稿</h1>
+          <p id="build-stage">正在准备生成环境…</p>
+        </div>
+        <div class="orbit" aria-hidden="true"><span></span><span></span><i>QC</i></div>
+      </header>
+      <div class="build-grid">
+        <section class="panel state-panel">
+          <span class="mini-label">PIPELINE STATE</span>
+          <ol class="state-list" id="state-list">
+            <li data-state="INGESTING"><i></i><span><strong>摄取资料</strong><small>解析正文、表格与原图</small></span></li>
+            <li data-state="DISTILLING"><i></i><span><strong>条件提炼</strong><small>建立逐字数值账本</small></span></li>
+            <li data-state="PLANNING"><i></i><span><strong>视觉规划</strong><small>四轨路由与讲稿</small></span></li>
+            <li data-state="AWAITING_CONFIRMATION"><i></i><span><strong>人工确认</strong><small>已通过</small></span></li>
+            <li data-state="BUILDING"><i></i><span><strong>原生构建</strong><small>写入可编辑 PPTX</small></span></li>
+            <li data-state="QC_REFLECTING"><i></i><span><strong>出厂质检</strong><small>代码门禁 + 视觉反思</small></span></li>
+            <li data-state="DONE"><i></i><span><strong>完成交付</strong><small>生成预览与下载</small></span></li>
+          </ol>
+        </section>
+        <section class="panel monitor-panel">
+          <div class="monitor-head"><span class="live-dot"></span><strong>LIVE QUALITY MONITOR</strong><span id="build-progress">0%</span></div>
+          <div class="slide-skeleton" aria-hidden="true">
+            <div class="skeleton-nav"></div>
+            <div class="skeleton-title"></div>
+            <div class="skeleton-copy"></div>
+            <div class="skeleton-chart"><i></i><i></i><i></i><i></i></div>
+          </div>
+          <div class="quality-metrics">
+            <div><span>模板残留</span><strong id="metric-residue">0</strong></div>
+            <div><span>占位图残留</span><strong id="metric-stock">0</strong></div>
+            <div><span>标题截断</span><strong id="metric-title">0</strong></div>
+          </div>
+          <div class="monitor-log" id="monitor-log" aria-live="polite">
+            <p>等待构建任务…</p>
+          </div>
+        </section>
+      </div>
+    </section>
+
+    <section id="screen-delivery" class="screen" aria-labelledby="delivery-title" hidden>
+      <header class="section-head delivery-head">
+        <div><p class="eyebrow">READY TO PRESENT</p><h1 id="delivery-title">汇报稿已通过出厂检查</h1><p id="delivery-copy">可编辑 PPTX 已准备好，建议先播放一遍并核对现场设备字体。</p></div>
+        <a class="download-button" id="download-pptx" hidden href="#" download><span>↓</span>下载可编辑 PPTX</a>
+      </header>
+      <div class="delivery-grid">
+        <section class="viewer-panel">
+          <div class="viewer-stage" id="viewer-stage">
+            <div class="demo-slide" id="demo-slide">
+              <div class="demo-nav"><b>01</b><span>研究背景</span><span>研究方法</span><span>实验分析</span><span>结论展望</span></div>
+              <div class="demo-content"><small>METHODOLOGY</small><h2 id="preview-title">跨模态证据融合框架</h2><p id="preview-copy">统一编码 · 证据对齐 · 可解释评估</p><div class="demo-bars"><i></i><i></i><i></i><i></i></div></div>
+              <span class="demo-page" id="preview-page">05</span>
+            </div>
+            <img id="preview-image" alt="" hidden>
+          </div>
+          <div class="viewer-toolbar">
+            <button class="round-button" id="prev-slide" type="button" aria-label="上一页">←</button>
+            <div id="slide-thumbs" class="slide-thumbs"></div>
+            <span id="page-label">5 / 12</span>
+            <button class="round-button" id="next-slide" type="button" aria-label="下一页">→</button>
+          </div>
+          <div class="repaint-bar">
+            <span>当前页快捷重绘</span>
+            <button data-action="trim_text_25pct" type="button">精简文案 25%</button>
+            <button data-action="regenerate_visual" type="button">切换图表 / 换图</button>
+            <button data-action="switch_layout" type="button">更换版式</button>
+          </div>
+        </section>
+        <aside class="delivery-side">
+          <section class="panel quality-card">
+            <div class="quality-head"><span class="checkmark">✓</span><div><strong>出厂质检通过</strong><p id="quality-copy">代码硬门禁 6/6 · 视觉复核完成</p></div></div>
+            <ul>
+              <li><span>模板脏数据</span><b>已清零</b></li>
+              <li><span>原图 / 图表</span><b>可编辑或高清</b></li>
+              <li><span>导航高亮</span><b>章节同步</b></li>
+              <li><span>逐页讲稿</span><b id="notes-ratio">11 / 12</b></li>
+            </ul>
+          </section>
+          <section class="panel notes-card">
+            <span class="mini-label">SPEAKER NOTES</span>
+            <h3 id="notes-title">本页讲稿</h3>
+            <p id="notes-preview">本页先说明研究问题和方法框架，再结合实验结果解释证据之间的关系，最后交代结果边界与下一步验证方向。</p>
+            <small id="notes-count">0 字</small>
+          </section>
+          <button class="ghost-button full" id="new-job" type="button">开始另一份汇报</button>
+        </aside>
+      </div>
+    </section>
+  </main>
+  <footer><span>PPT Agent V1.0</span><span>Grounded · Editable · Reflective</span></footer>
+</body>
+</html>

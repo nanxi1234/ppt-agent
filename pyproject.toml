@@ -1,0 +1,47 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ppt-agent-mvp"
+version = "0.1.0"
+description = "Template-driven, editable PowerPoint generation CLI"
+requires-python = ">=3.11"
+dependencies = [
+    "python-pptx>=1.0.2,<1.1",
+    "lxml>=5",
+    "Pillow>=10",
+    "matplotlib>=3.8,<4; python_version < '3.14'",
+    "pymupdf>=1.24.11",
+    "python-docx>=1.2",
+    "openpyxl>=3.1",
+    "xlrd>=2.0.1",
+    "httpx>=0.27",
+    "trafilatura>=2",
+    "charset-normalizer>=3",
+    "striprtf>=0.0.29",
+    "openai>=1.55,<3",
+    "pydantic>=2.8,<3",
+    "python-dotenv>=1",
+    "typer>=0.16",
+    "rich>=13",
+    "pdf2image>=1.17",
+    "av>=14",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
+web = ["fastapi>=0.115,<1", "uvicorn>=0.32,<1", "python-multipart>=0.0.20,<1"]
+
+[project.scripts]
+ppt-agent = "src.main:app"
+
+[tool.setuptools.packages.find]
+include = ["src", "src.*", "web", "core", "core.*"]
+
+[tool.setuptools.package-data]
+web = ["static/*.html", "static/*.css", "static/*.js"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

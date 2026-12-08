@@ -1,0 +1,13 @@
+.env
+.venv/
+__pycache__/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+*.egg-info/
+work/
+*.pptx
+!web/static/demo/ppt-agent-demo.pptx
+*.log
+*.tmp
