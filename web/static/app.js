@@ -316,7 +316,7 @@ async function submitJob(event) {
     data.append("pause_for_confirmation", "true");
     const job = await fetchJson("/api/jobs", { method: "POST", body: data });
     state.job = job;
-    showScreen("build");
+    setScreen("build");
     appendLog("正在解析模板与上传资料");
     const ready = await pollUntil(job.job_id, new Set(["AWAITING_CONFIRMATION"]));
     state.busy = false;
@@ -334,7 +334,7 @@ async function submitJob(event) {
 }
 
 async function runDemoPreparation() {
-  showScreen("build");
+  setScreen("build");
   for (const [stateName, message] of [
     ["INGESTING", "解析 PDF 正文、表格与原始图片"],
     ["DISTILLING", "建立数值账本与论文引用索引"],
@@ -460,7 +460,7 @@ async function confirmOutline() {
   if (!state.plan || state.busy) return;
   state.busy = true;
   $("confirm-outline").disabled = true;
-  showScreen("build");
+  setScreen("build");
   appendLog("人工大纲已确认，开始构建原生 PPTX");
   unlockStage("build");
   if (state.demo || !state.connected) {
