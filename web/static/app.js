@@ -87,14 +87,14 @@ function toast(message) {
   toast.timer = setTimeout(() => node.classList.remove("is-visible"), 2400);
 }
 
-function setScreen(name) {
+function setScreen(name, activeStage = name) {
   document.querySelectorAll(".screen").forEach((screen) => {
     const active = screen.id === `screen-${name}`;
     screen.hidden = !active;
     screen.classList.toggle("is-active", active);
   });
   document.querySelectorAll(".stage-tab").forEach((tab) => {
-    const active = tab.dataset.screen === name;
+    const active = tab.dataset.screen === activeStage;
     tab.classList.toggle("is-active", active);
     if (active) tab.setAttribute("aria-current", "step");
     else tab.removeAttribute("aria-current");
@@ -316,7 +316,7 @@ async function submitJob(event) {
     data.append("pause_for_confirmation", "true");
     const job = await fetchJson("/api/jobs", { method: "POST", body: data });
     state.job = job;
-    setScreen("build");
+    setScreen("build", "upload");
     appendLog("正在解析模板与上传资料");
     const ready = await pollUntil(job.job_id, new Set(["AWAITING_CONFIRMATION"]));
     state.busy = false;
@@ -334,7 +334,7 @@ async function submitJob(event) {
 }
 
 async function runDemoPreparation() {
-  setScreen("build");
+  setScreen("build", "upload");
   for (const [stateName, message] of [
     ["INGESTING", "解析 PDF 正文、表格与原始图片"],
     ["DISTILLING", "建立数值账本与论文引用索引"],
@@ -532,7 +532,9 @@ function updateWorkflow(current, overrideProgress) {
     if (index === currentIndex) item.setAttribute("aria-current", "step");
     else item.removeAttribute("aria-current");
   });
-  const calculated = current === "DONE" ? 100 : Math.round(currentIndex / (STATE_ORDER.length - 1) * 100);
+  const calculated = current === "DONE"
+    ? 100
+    : Math.round((currentIndex + 1) / STATE_ORDER.length * 100);
   $("build-progress").textContent = `${Math.round(overrideProgress ?? calculated)}%`;
 }
 
