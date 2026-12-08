@@ -330,6 +330,8 @@ async function submitJob(event) {
   } catch (error) {
     state.busy = false;
     renderSourceState();
+    $("build-stage").textContent = error.message;
+    appendLog(`中断：${error.message}`);
     showError(error.message);
     toast(error.message);
   }
