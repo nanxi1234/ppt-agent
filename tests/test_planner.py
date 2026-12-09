@@ -8,7 +8,7 @@ from src.models import (
     ImageAsset, ImageFill, Outline, SlidePagePlan, SourceBundle, SourceSection, SourceSummary, TableAsset,
     TemplateSchema, TemplateSlideSchema, TemplateSlot, TextFill,
 )
-from src.planner import PlanningError, numeric_facts, plan_deck
+from src.planner import numeric_facts, plan_deck
 
 
 class StubModel:
@@ -393,9 +393,22 @@ def test_parallel_source_compression_preserves_exact_numeric_values():
 
 
 def test_outline_cannot_introduce_numeric_title_facts():
-    client = StubModel(lambda model, _: outline(title="可用率75%"))
-    with pytest.raises(PlanningError, match="大纲页标题.*75%"):
-        plan_deck(schema(), SourceBundle(bundle_id="job", sections=[section()]), client=client, max_context_chars=2000)
+    def respond(model, payload):
+        if model is Outline:
+            return outline(title="可用率75%")
+        return fill_page(payload)
+
+    client = StubModel(respond)
+    warnings = []
+    plan = plan_deck(
+        schema(),
+        SourceBundle(bundle_id="job", sections=[section()]),
+        client=client,
+        max_context_chars=2000,
+        warnings=warnings,
+    )
+    assert "75%" not in json.dumps(plan.model_dump(mode="json"), ensure_ascii=False)
+    assert any("大纲页标题含资料未覆盖的数字" in warning for warning in warnings)
 
 
 def test_page_keeps_table_evidence_without_explicit_outline_table_id():

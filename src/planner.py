@@ -603,6 +603,33 @@ def _verify_facts(text: str, allowed: set[str], label: str) -> None:
         raise PlanningError(f"{label}含未在资料出现的数字、日期或单位：{', '.join(sorted(facts))}")
 
 
+def _safe_outline_title(
+    text: str,
+    allowed: set[str],
+    fallback: str,
+    label: str,
+    warnings: list[str] | None,
+) -> str:
+    try:
+        _verify_facts(text, allowed, label)
+        return text
+    except PlanningError:
+        cleaned = _QUANTITY.sub(
+            lambda match: (
+                match.group()
+                if numeric_facts(match.group()) <= allowed
+                else ""
+            ),
+            text,
+        )
+        cleaned = re.sub(r"\s+", " ", cleaned).strip(" ，,。.;；")
+        fallback = re.sub(r"\s+", " ", fallback).strip(" ，,。.;；")
+        result = cleaned if len(cleaned) >= 2 else fallback
+        if warnings is not None:
+            warnings.append(f"{label}含资料未覆盖的数字，已移除该数字后继续生成。")
+        return result or "研究结果"
+
+
 def _unverified_notice(facts: set[str]) -> str:
     return f"发现资料中没有的数字、日期或单位（{'、'.join(sorted(facts))}）"
 
@@ -1714,13 +1741,25 @@ def plan_deck(
     tables = {table.table_id: table for table in bundle.tables}
     images = {image.image_id: image for image in bundle.images}
     source_facts = _content_facts(bundle.sections, bundle.tables, bundle.images)
-    _verify_facts(outline.deck_title, source_facts, "文稿标题")
+    deck_title = _safe_outline_title(
+        outline.deck_title,
+        source_facts,
+        "研究汇报",
+        "文稿标题",
+        warnings,
+    )
     pages: list[_Page] = []
     for item, title in _outline_titles(outline.slides):
         slide = slides.get(item.template_slide_index)
         if slide is None:
             raise PlanningError(f"大纲引用了不可用的模板页 {item.template_slide_index}")
-        _verify_facts(title, source_facts, "大纲页标题")
+        title = _safe_outline_title(
+            title,
+            source_facts,
+            item.rationale,
+            "大纲页标题",
+            warnings,
+        )
         cited_sections = _get_refs(item.section_ids, sections, "章节")
         preferred_table_ids = [key for key in item.table_ids if key not in inconsistent]
         planned_tables = _get_refs(preferred_table_ids, tables, "表格")
@@ -1757,7 +1796,7 @@ def plan_deck(
         planned.extend(_fill_page(page, len(planned) + 1, client, layouts, warnings))
         if progress is not None:
             progress(f"已编排 {index}/{total} 个页面，生成 {len(planned)} 张幻灯片", index, total)
-    result = _separate_visuals(SlidePlan(deck_title=outline.deck_title, slides=planned), layouts, warnings)
+    result = _separate_visuals(SlidePlan(deck_title=deck_title, slides=planned), layouts, warnings)
     result = _cap_plan_pages(_append_closing_page(result, schema), schema)
     if editorial_review:
         result = _editorial_review(result, schema, client, warnings)
