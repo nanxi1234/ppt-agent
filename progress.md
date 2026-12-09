@@ -128,6 +128,17 @@ $env:PYTHONUTF8='1'
 
 - Model mode now defaults on the upload page; the offline route is retained as
   a limited preview rather than the recommended delivery path.
+- Added a deterministic page-direction pass inspired by PPT Master's
+  `page job → composition → carrier` contract (`src/layout_director.py`).
+  - Content pages can no longer reuse the cover or a dark section-divider page.
+  - Paper figures and generated charts are retargeted to the largest evidence
+    slot instead of four-column thumbnail slots.
+  - Parallel text is mapped to card headers and detail slots with title
+    compaction; sample hub/KPI scaffolds are rejected for text-only pages.
+  - Titles strip planner meta-prefixes and continuation suffixes while staying
+    grounded in source text.
+- The layout audit now treats the top navigation rail and logo as template
+  chrome, preventing false red error markers for the logo/`UNIVERSITY` overlap.
 - Added a narrative-editor pass inspired by PPT Master's communication contract
   and page-rhythm rules.
   - Selects a 10-12 page presentation roster.
@@ -153,6 +164,19 @@ $env:PYTHONUTF8='1'
 - Added regression coverage for narrative editing, page-count pruning,
   table-to-chart promotion, cover/closing restoration and static asset
   revalidation.
+- Added regression coverage for layout direction, title compaction, evidence
+  slot selection, duplicate page pruning, and header-chrome collision
+  exclusion.
+
+## Latest Local Verification
+
+- Full Python regression: `169 passed, 2 skipped`.
+- Real template `综述论文答辩PPT模板.pptx` with the local PDF ingestion route:
+  16 template pages analyzed, 86-page paper ingested, 15 tables and 18 image
+  assets extracted, 14-page editable local preview built and rendered.
+- The local preview is not presented as a model-quality result because this
+  machine currently has no LLM/VLM key. Model-mode deployment remains the
+  public delivery path.
 
 ## Release
 

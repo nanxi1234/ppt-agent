@@ -181,6 +181,7 @@ Windows PowerShell 可直接运行：
 ## V1.1 质量引擎
 
 - `src/template_analyzer.py`：商业模板清洗、严格槽位预算、主题色、重复导航识别、占位图哈希、真实尾页定位。
+- `src/layout_director.py`：按页面任务重新选择模板载体，阻止正文误用封面/章节页、图表落入缩略图槽，并将并列文字匹配到卡片标题与正文槽。
 - `src/ingestors/pdf_ingestor.py`：PDF 正文、原生表格、嵌入图片与图注锚点矢量图裁切。
 - `src/distiller.py`：长文、多页或多文件资料的条件提炼；数值指标保留原文、页码和逐字账本。
 - `src/visual_pipeline.py`：原论文图、原生表/图、300 DPI 科研图、原生可编辑图示、AI/本地概念插图五轨路由，并生成中文讲稿。

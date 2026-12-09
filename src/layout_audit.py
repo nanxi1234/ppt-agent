@@ -210,6 +210,21 @@ def _is_footer_shape(shape, bounds: tuple[int, int, int, int], slide_height: int
     return False
 
 
+def _is_header_shape(
+    shape,
+    bounds: tuple[int, int, int, int],
+    slide_height: int,
+) -> bool:
+    """Treat a shallow top rail as template chrome, not body content."""
+    _, top, _, height = bounds
+    return (
+        top >= 0
+        and top < slide_height * 0.08
+        and top + height <= slide_height * 0.12
+        and (shape.has_text_frame or isinstance(shape, Picture))
+    )
+
+
 def audit_pptx_layout(pptx_path: Path, schema: TemplateSchema | None = None) -> list[LayoutIssue]:
     """Audit rendered bounds of every slide for text-graphic collisions and footer intrusions."""
     prs = Presentation(pptx_path)
@@ -230,6 +245,11 @@ def audit_pptx_layout(pptx_path: Path, schema: TemplateSchema | None = None) -> 
             for shape, _, bounds in visible_shapes
             if _is_footer_shape(shape, bounds, slide_height)
         ]
+        header_ids = {
+            shape.shape_id
+            for shape, _, bounds in visible_shapes
+            if _is_header_shape(shape, bounds, slide_height)
+        }
         footer_top = min((bounds[1] for _, bounds in footer_shapes), default=slide_height)
         footer_ids = {shape.shape_id for shape, _ in footer_shapes}
 
@@ -237,7 +257,7 @@ def audit_pptx_layout(pptx_path: Path, schema: TemplateSchema | None = None) -> 
         graphics: list[tuple[object, tuple[int, int, int, int], str]] = []
 
         for shape, _, bounds in visible_shapes:
-            if shape.shape_id in footer_ids:
+            if shape.shape_id in footer_ids or shape.shape_id in header_ids:
                 continue
             if shape.has_table:
                 rendered = estimate_table_rendered_bounds(shape, bounds)

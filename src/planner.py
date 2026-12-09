@@ -22,6 +22,7 @@ from .prompts.planning import (
 from .evidence import (
     analyze_coverage, check_trial_correspondence, compact_evidence_map, extract_page_evidence,
 )
+from .layout_director import direct_slide_layouts
 from .pptx_geometry import material_overlap
 from .text_overflow import complete_title, place_text_overflow, text_limit
 from .visual_pipeline import decorate_plan
@@ -1821,4 +1822,6 @@ def plan_deck(
     result = _cap_plan_pages(_append_closing_page(result, schema), schema)
     if editorial_review:
         result = _editorial_review(result, schema, client, warnings)
+    result = decorate_plan(result, schema, bundle)
+    result = direct_slide_layouts(result, schema, bundle, warnings)
     return decorate_plan(result, schema, bundle)

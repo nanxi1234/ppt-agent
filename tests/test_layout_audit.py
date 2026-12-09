@@ -94,6 +94,20 @@ def test_clean_slide_passes_layout_audit(tmp_path):
     assert audit_pptx_layout(out) == []
 
 
+def test_header_logo_and_navigation_label_are_template_chrome(tmp_path):
+    prs = Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    nav = slide.shapes.add_textbox(Inches(0.2), Inches(0.05), Inches(1.6), Inches(0.35))
+    nav.text_frame.text = "UNIVERSITY"
+    image = BytesIO()
+    Image.new("RGB", (120, 120), "#224466").save(image, "PNG")
+    image.seek(0)
+    slide.shapes.add_picture(image, Inches(0.15), Inches(0.08), width=Inches(0.3), height=Inches(0.3))
+    out = tmp_path / "header-chrome.pptx"
+    prs.save(out)
+    assert audit_pptx_layout(out) == []
+
+
 def test_continuation_title_never_vanishes_and_orphan_number_page_is_trimmed():
     title_slot = TemplateSlot(
         slot_id="title", shape_id=1, slot_type="text", role="slide_title", max_chars=10, max_bullets=1,
