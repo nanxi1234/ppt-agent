@@ -99,6 +99,15 @@ def test_sse_emits_snapshot_and_done(tmp_path, monkeypatch):
         assert "event: done" in text
 
 
+def test_static_assets_require_revalidation(tmp_path, monkeypatch):
+    monkeypatch.setattr(trial, "JOB_ROOT", tmp_path / "jobs")
+    monkeypatch.setattr(trial, "TEMPLATE_ROOT", tmp_path / "templates")
+    with TestClient(trial.app) as client:
+        response = client.get("/static/app.js")
+        assert response.status_code == 200
+        assert "no-cache" in response.headers["cache-control"]
+
+
 def test_optional_auth_cookie_allows_preview_media(tmp_path, monkeypatch):
     monkeypatch.setattr(trial, "JOB_ROOT", tmp_path / "jobs")
     monkeypatch.setattr(trial, "TEMPLATE_ROOT", tmp_path / "templates")

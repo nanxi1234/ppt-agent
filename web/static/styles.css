@@ -469,6 +469,8 @@ h1, h2, h3, p, dl, dd { margin: 0; }
 
 .delivery-head { align-items: center; }
 .download-button { min-height: 48px; }
+.download-button.is-disabled { opacity: .5; pointer-events: none; }
+.download-button.is-loading { opacity: .75; pointer-events: none; }
 .download-button span { font-size: 1.05rem; }
 .delivery-grid { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(270px, .72fr); gap: 20px; margin-top: 26px; }
 .viewer-panel { min-width: 0; padding: 15px; border: 1px solid var(--line); border-radius: 18px; background: white; box-shadow: var(--shadow); }

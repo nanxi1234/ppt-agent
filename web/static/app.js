@@ -75,6 +75,7 @@ const state = {
   workflowState: "INGESTING",
   workflowProgress: 14,
 };
+let deliveryWatchTimer = null;
 
 function showError(message = "") {
   $("form-error").textContent = message;
@@ -241,6 +242,126 @@ async function fetchJson(path, options = {}, allowTokenPrompt = true) {
   }
 }
 
+async function fetchBlob(path, allowTokenPrompt = true) {
+  const headers = new Headers();
+  const accessToken = sessionStorage.getItem(ACCESS_TOKEN_KEY);
+  if (accessToken) {
+    headers.set("X-API-Token", accessToken);
+    setAccessCookie(accessToken);
+  }
+  const response = await fetch(path, { cache: "no-store", headers });
+  if (response.status === 401 && allowTokenPrompt) {
+    const token = window.prompt("请输入部署时设置的 PPT_TRIAL_AUTH_TOKEN：");
+    if (token?.trim()) {
+      sessionStorage.setItem(ACCESS_TOKEN_KEY, token.trim());
+      setAccessCookie(token.trim());
+      return fetchBlob(path, false);
+    }
+  }
+  if (!response.ok) {
+    const text = await response.text();
+    let message = `下载失败（HTTP ${response.status}）`;
+    try {
+      const payload = JSON.parse(text);
+      message = payload.detail || payload.error || message;
+    } catch {
+      if (text.trim()) message = text.trim().slice(0, 180);
+    }
+    throw new Error(message);
+  }
+  return response.blob();
+}
+
+function stopDeliveryWatch() {
+  if (deliveryWatchTimer !== null) {
+    clearInterval(deliveryWatchTimer);
+    deliveryWatchTimer = null;
+  }
+}
+
+function markJobUnavailable(message = "任务已过期或服务实例已重启，请重新生成。") {
+  stopDeliveryWatch();
+  state.previews = [];
+  state.busy = true;
+  $("delivery-title").textContent = "任务已不可用";
+  $("delivery-copy").textContent = message;
+  $("quality-copy").textContent = message;
+  const qualityHeading = document.querySelector(".quality-head strong");
+  if (qualityHeading) qualityHeading.textContent = "无法继续查看";
+  const qualityMark = document.querySelector(".quality-head .checkmark");
+  if (qualityMark) qualityMark.textContent = "!";
+  const qualityCard = document.querySelector(".quality-card");
+  if (qualityCard) {
+    qualityCard.classList.add("is-failed");
+    qualityCard.classList.remove("is-skipped");
+  }
+  const download = $("download-pptx");
+  download.dataset.disabled = "true";
+  download.classList.add("is-disabled");
+  const image = $("preview-image");
+  const demo = $("demo-slide");
+  image.hidden = true;
+  demo.hidden = false;
+  $("preview-title").textContent = "任务已不可用";
+  $("preview-copy").textContent = "请返回上一步重新生成，或点击“开始另一份汇报”。";
+  document.querySelectorAll(".repaint-bar button, #apply-refine").forEach((button) => {
+    button.disabled = true;
+  });
+  appendLog(`任务不可用：${message}`);
+  toast(message);
+}
+
+function startDeliveryWatch(jobId) {
+  stopDeliveryWatch();
+  if (!jobId || state.demo) return;
+  deliveryWatchTimer = setInterval(async () => {
+    try {
+      const job = await fetchJson(`/api/jobs/${jobId}`);
+      if (job.status === "failed") {
+        markJobUnavailable(job.error || "任务已失败，请重新生成。");
+      }
+    } catch (error) {
+      if (/404|过期|不存在/.test(error.message)) {
+        markJobUnavailable(error.message);
+      }
+    }
+  }, 30000);
+}
+
+async function downloadGeneratedDeck(event) {
+  if (state.demo || !state.connected) return;
+  event.preventDefault();
+  const download = $("download-pptx");
+  if (download.dataset.disabled === "true") {
+    toast("当前任务已不可用，请重新生成。");
+    return;
+  }
+  const originalText = download.innerHTML;
+  download.classList.add("is-loading");
+  download.innerHTML = "<span>↓</span>准备下载…";
+  try {
+    const blob = await fetchBlob(download.href);
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "PPT-Agent_生成稿.pptx";
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+    toast("下载已开始");
+  } catch (error) {
+    if (/404|过期|不存在/.test(error.message)) {
+      markJobUnavailable(error.message);
+    } else {
+      toast(error.message);
+    }
+  } finally {
+    download.classList.remove("is-loading");
+    download.innerHTML = originalText;
+  }
+}
+
 async function initialize() {
   bindDropzone("template", $("template-drop"), $("template-input"));
   bindDropzone("materials", $("materials-drop"), $("materials-input"));
@@ -248,6 +369,7 @@ async function initialize() {
   $("job-form").addEventListener("submit", submitJob);
   $("confirm-outline").addEventListener("click", confirmOutline);
   $("apply-refine").addEventListener("click", applyNaturalRefine);
+  $("download-pptx").addEventListener("click", downloadGeneratedDeck);
   $("back-upload").addEventListener("click", () => setScreen("upload"));
   $("new-job").addEventListener("click", resetApp);
   $("prev-slide").addEventListener("click", () => choosePreview(state.currentPage - 1));
@@ -651,8 +773,11 @@ async function showDelivery(job) {
   if (state.connected && !state.demo) {
     try {
       state.plan = await fetchJson(`/api/jobs/${state.job.job_id}/plan`);
-    } catch {
-      // The local plan is still enough for the result shell.
+    } catch (error) {
+      if (/404|过期|不存在/.test(error.message)) {
+        markJobUnavailable(error.message);
+        return;
+      }
     }
   }
   state.previews = Array.isArray(job.previews) ? job.previews : [];
@@ -662,6 +787,8 @@ async function showDelivery(job) {
   state.currentPage = Math.min(state.currentPage, Math.max(0, (state.plan?.slides?.length || 1) - 1));
   const download = $("download-pptx");
   download.hidden = false;
+  delete download.dataset.disabled;
+  download.classList.remove("is-disabled");
   if (job.download_url) {
     download.href = job.download_url;
     download.removeAttribute("target");
@@ -709,6 +836,7 @@ async function showDelivery(job) {
   unlockStage("delivery");
   setScreen("delivery");
   updateWorkflow("DONE", 100);
+  startDeliveryWatch(state.job?.job_id);
 }
 
 function buildThumbnails() {
@@ -735,10 +863,12 @@ function choosePreview(index) {
   const image = $("preview-image");
   const demo = $("demo-slide");
   if (state.previews.length) {
+    image.onerror = () => markJobUnavailable("预览加载失败，任务可能已过期或鉴权失效，请重新生成。");
     image.src = state.previews[state.currentPage];
     image.hidden = false;
     demo.hidden = true;
   } else {
+    image.onerror = null;
     image.hidden = true;
     demo.hidden = false;
     const slide = state.plan?.slides?.[state.currentPage] || DEMO_SLIDES[state.currentPage] || DEMO_SLIDES[0];
@@ -822,6 +952,7 @@ async function applyNaturalRefine() {
 }
 
 function resetApp() {
+  stopDeliveryWatch();
   state.template = null;
   state.materials = [];
   state.job = null;
@@ -831,6 +962,9 @@ function resetApp() {
   state.busy = false;
   state.workflowState = "INGESTING";
   state.workflowProgress = 14;
+  const download = $("download-pptx");
+  delete download.dataset.disabled;
+  download.classList.remove("is-disabled", "is-loading");
   document.querySelectorAll(".stage-tab").forEach((tab, index) => {
     tab.disabled = index !== 0;
     tab.classList.toggle("is-unlocked", index === 0);
