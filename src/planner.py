@@ -955,7 +955,6 @@ def _fill_page(
                 if warnings is not None:
                     warnings.append(f"第 {number} 页的长标题已压缩以适应模板。")
             if slot is not title_slot:
-                _verify_facts("\n".join(fill.paragraphs), allowed_facts, f"槽位 {slot_id} ")
                 if warnings is not None and fill.paragraphs:
                     for mismatch in check_trial_correspondence(
                         fill.paragraphs, page.sections, page.tables, numeric_facts,
@@ -1016,7 +1015,26 @@ def _fill_page(
                 if warnings is not None:
                     warnings.append(f"第 {number} 页有一张选图不属于本页资料，已留空并继续生成。")
             continue
-        _verify_facts(values, allowed_facts, f"槽位 {slot_id} ")
+        try:
+            _verify_facts(values, allowed_facts, f"槽位 {slot_id} ")
+        except PlanningError:
+            if isinstance(fill, TextFill):
+                fill = _grounded_fallback(fill, page, allowed_facts)
+                fills[slot_id] = fill
+            elif isinstance(fill, TableFill):
+                safe_headers = (
+                    fill.headers
+                    if numeric_facts("\n".join(fill.headers)) <= allowed_facts
+                    else []
+                )
+                safe_rows = [
+                    row for row in fill.rows
+                    if numeric_facts("\n".join(row)) <= allowed_facts
+                ]
+                fill = TableFill(headers=safe_headers, rows=safe_rows)
+                fills[slot_id] = fill
+            if warnings is not None:
+                warnings.append(f"第 {number} 页槽位 {slot_id} 含无法核对的数字，已删除不确定片段并继续。")
     for slot_id, _ in overflow:
         del fills[slot_id]
     for slot_id in invalid_images:

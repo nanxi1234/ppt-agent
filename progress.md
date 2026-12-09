@@ -146,6 +146,8 @@ $env:PYTHONUTF8='1'
 - Added table capacity degradation:
   - Oversized tables retain the rows and columns that fit and emit a warning;
     they no longer abort the entire job.
+  - Text or table rows containing an unverified number are removed or grounded
+    without discarding the rest of the deck.
 - Added native table styling for headers, alternating row fills, numeric
   alignment and dark/light contrast.
 - Added regression coverage for narrative editing, page-count pruning,
