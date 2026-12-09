@@ -603,6 +603,26 @@ def _verify_facts(text: str, allowed: set[str], label: str) -> None:
         raise PlanningError(f"{label}含未在资料出现的数字、日期或单位：{', '.join(sorted(facts))}")
 
 
+_GENERIC_TITLES = {"强化学习", "研究结果", "核心内容", "方法", "实验", "结论", "结果"}
+
+
+def _clean_title(text: str, fallback: str = "") -> str:
+    cleaned = re.sub(r"\s+", " ", text).strip(" ，,。.;；")
+    fallback = re.sub(r"\s+", " ", fallback).strip(" ，,。.;；")
+    chinese = len(re.findall(r"[\u3400-\u9fff]", cleaned))
+    english_words = re.findall(r"[A-Za-z]{3,}", cleaned)
+    poor = (
+        not cleaned
+        or cleaned in _GENERIC_TITLES
+        or len(cleaned) > 44
+        or (chinese < 4 and len(english_words) >= 4)
+        or bool(re.search(r"\b(?:shows|jumping|significant increase)\b", cleaned, re.I))
+    )
+    if poor:
+        cleaned = fallback
+    return cleaned or "研究结果"
+
+
 def _safe_outline_title(
     text: str,
     allowed: set[str],
@@ -610,6 +630,7 @@ def _safe_outline_title(
     label: str,
     warnings: list[str] | None,
 ) -> str:
+    text = _clean_title(text, fallback)
     try:
         _verify_facts(text, allowed, label)
         return text
@@ -624,10 +645,10 @@ def _safe_outline_title(
         )
         cleaned = re.sub(r"\s+", " ", cleaned).strip(" ，,。.;；")
         fallback = re.sub(r"\s+", " ", fallback).strip(" ，,。.;；")
-        result = cleaned if len(cleaned) >= 2 else fallback
+        result = _clean_title(cleaned, fallback)
         if warnings is not None:
             warnings.append(f"{label}含资料未覆盖的数字，已移除该数字后继续生成。")
-        return result or "研究结果"
+        return result
 
 
 def _unverified_notice(facts: set[str]) -> str:
@@ -1200,7 +1221,7 @@ def _apply_narrative_edits(
             original_text + "\n" + page.rationale + "\n" + page.speaker_notes
         )
         edited_facts = numeric_facts(edit.title + "\n" + edit.takeaway)
-        title = edit.title.strip().rstrip("。.")
+        title = _clean_title(edit.title, page.rationale)
         takeaway = edit.takeaway.strip()
         if edited_facts - allowed_facts:
             title = next(
