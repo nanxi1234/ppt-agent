@@ -6,8 +6,8 @@
   <meta name="theme-color" content="#0c1d3b">
   <meta name="description" content="把长篇论文与行业报告整理成可编辑、可追溯、通过出厂质检的汇报 PPT。">
   <title>PPT Agent · 论文汇报工作台</title>
-  <link rel="stylesheet" href="/static/styles.css?v=9">
-  <script src="/static/app.js?v=9" defer></script>
+  <link rel="stylesheet" href="/static/styles.css?v=10">
+  <script src="/static/app.js?v=10" defer></script>
 </head>
 <body>
   <div class="ambient ambient-a" aria-hidden="true"></div>
@@ -99,8 +99,8 @@
             <div class="form-row">
               <fieldset class="mode-field">
                 <legend>生成引擎</legend>
-                <label><input type="radio" name="mode" value="local" checked><span>本地骨架</span></label>
-                <label><input type="radio" name="mode" value="model" id="model-mode" disabled><span id="model-label">DeepSeek 规划</span></label>
+                <label><input type="radio" name="mode" value="local"><span>离线预览（效果有限）</span></label>
+                <label><input type="radio" name="mode" value="model" id="model-mode" checked disabled><span id="model-label">DeepSeek 规划</span></label>
               </fieldset>
               <label class="switch-row"><input id="skip-qa" type="checkbox"><span><strong>跳过视觉复核</strong><small>代码硬门禁仍会执行</small></span></label>
             </div>

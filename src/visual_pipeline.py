@@ -239,15 +239,13 @@ class VisualPipeline:
                     "speaker_notes": page.speaker_notes or speaker_notes_for_page(page, layout),
                 }))
                 continue
-            table_fill = next(
+            table_fill = page.chart_table or next(
                 (fill for fill in fills.values() if isinstance(fill, TableFill) and fill.rows and fill.headers),
                 None,
             )
             has_image = any(isinstance(fill, ImageFill) for fill in fills.values())
 
-            if table_fill and image_slots and has_image is False and not any(
-                slot.slot_type == "table" for slot in layout.slots
-            ):
+            if table_fill and image_slots and has_image is False:
                 slot = min(
                     image_slots,
                     key=lambda item: abs(

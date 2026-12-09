@@ -169,7 +169,13 @@ def _generate(
 
     planning_warnings: list[str] = []
     with console.status("规划大纲、拆页并填充槽位…"):
-        plan = plan_deck(schema, bundle, client=client, warnings=planning_warnings)
+        plan = plan_deck(
+            schema,
+            bundle,
+            client=client,
+            warnings=planning_warnings,
+            editorial_review=True,
+        )
         distiller = DocumentDistiller()
         if distiller.should_distill(bundle):
             distilled = distiller.write(bundle, work_dir / "distilled_document.json")

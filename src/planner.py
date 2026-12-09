@@ -11,11 +11,14 @@ import re
 from .llm_client import ModelClient, ModelError
 from .distiller import DocumentDistiller
 from .models import (
-    ImageAsset, ImageFill, Outline, OutlinePage, SlidePagePlan, SlidePlan, SlotFill, SourceBundle,
-    SourceSection, SourceSummary, TableAsset, TableFill, TemplateSchema, TemplateSlideSchema,
-    TemplateSlot, TextFill,
+    ImageAsset, ImageFill, NarrativePlanReview, Outline, OutlinePage,
+    SlidePagePlan, SlidePlan, SlotFill, SourceBundle, SourceSection, SourceSummary, TableAsset,
+    TableFill, TemplateSchema, TemplateSlideSchema, TemplateSlot, TextFill,
 )
-from .prompts.planning import FILL_PROMPT, GROUNDING_PROMPT, OUTLINE_PROMPT, REWRITE_PROMPT, SUMMARY_PROMPT
+from .prompts.planning import (
+    FILL_PROMPT, GROUNDING_PROMPT, NARRATIVE_EDIT_PROMPT, OUTLINE_PROMPT, REWRITE_PROMPT,
+    SUMMARY_PROMPT,
+)
 from .evidence import (
     analyze_coverage, check_trial_correspondence, compact_evidence_map, extract_page_evidence,
 )
@@ -891,6 +894,26 @@ def _fill_page(
                     warnings.append(f"第 {number} 页有一处内容与模板槽位类型不匹配，已留空并继续生成。")
     if page.tables:
         _repair_reference_tables(fills, slots, page.tables, number, warnings, page.preferred_table_ids)
+        if len(page.tables) == 1:
+            fallback_source = page.tables[0]
+            for slot in slots.values():
+                if slot.slot_type != "table":
+                    continue
+                fill = fills.get(slot.slot_id)
+                if isinstance(fill, TableFill) and (fill.headers or fill.rows):
+                    continue
+                if _table_fits(fallback_source, slot):
+                    fills[slot.slot_id] = _reference_table_fill(
+                        fallback_source,
+                        None,
+                        slot,
+                        bool(fallback_source.headers),
+                    )
+                    if warnings is not None:
+                        warnings.append(
+                            f"第 {number} 页模型未保留唯一可核对的资料表，已恢复原表。"
+                        )
+                    break
     title_slot = next((slot for slot in slots.values() if slot.role in _TITLE_ROLE and slot.slot_type == "text"), None)
     if title_slot is not None:
         existing = fills.get(title_slot.slot_id)
@@ -969,7 +992,23 @@ def _fill_page(
             if (slot.max_rows is not None and rows > slot.max_rows) or (
                 slot.max_cols is not None and cols > slot.max_cols
             ):
-                raise PlanningError(f"槽位 {slot_id} 的表格超过模板行列容量")
+                headers = fill.headers[: slot.max_cols] if slot.max_cols is not None else fill.headers
+                row_cap = (
+                    max(0, slot.max_rows - bool(headers))
+                    if slot.max_rows is not None
+                    else len(fill.rows)
+                )
+                bounded_rows = [
+                    row[: slot.max_cols] if slot.max_cols is not None else row
+                    for row in fill.rows[:row_cap]
+                ]
+                fill = TableFill(headers=headers, rows=bounded_rows)
+                fills[slot_id] = fill
+                if warnings is not None:
+                    warnings.append(
+                        f"第 {number} 页表格超过模板容量，已保留前 {len(headers)} 列、"
+                        f"{len(bounded_rows)} 行数据。"
+                    )
             values = _table_text(fill)
         else:
             if isinstance(fill, ImageFill) and fill.image_id not in image_ids:
@@ -1048,6 +1087,539 @@ def _cap_plan_pages(plan: SlidePlan, schema: TemplateSchema, maximum: int = 14) 
     return plan.model_copy(update={"slides": pages})
 
 
+def _page_content_summary(
+    page: SlidePagePlan,
+    layout: TemplateSlideSchema,
+) -> tuple[str, int, int, int]:
+    slots = {slot.slot_id: slot for slot in layout.slots}
+    text_parts = []
+    table_cells = 0
+    image_count = 0
+    substantive_chars = 0
+    for slot_id, fill in page.slot_fills.items():
+        slot = slots.get(slot_id)
+        if slot is None or slot.role == "navigation_item":
+            continue
+        if isinstance(fill, TextFill):
+            text = "\n".join(fill.paragraphs).strip()
+            if not text:
+                continue
+            text_parts.append(text)
+            if slot.role not in _TITLE_ROLE and slot.slot_role not in {"badge_or_index", "page_number"}:
+                substantive_chars += len(re.sub(r"\s+", "", text))
+        elif isinstance(fill, TableFill):
+            table_cells += len(fill.headers) + sum(len(row) for row in fill.rows)
+            text_parts.extend(fill.headers)
+            text_parts.extend(cell for row in fill.rows for cell in row)
+        elif isinstance(fill, ImageFill):
+            image_count += 1
+    return "\n".join(text_parts), substantive_chars, table_cells, image_count
+
+
+def _substantive_page(page: SlidePagePlan, layout: TemplateSlideSchema) -> bool:
+    if layout.layout_type in {"cover", "agenda", "closing"}:
+        return True
+    if page.page_number == 1 and any(
+        isinstance(fill, TextFill) and fill.paragraphs
+        for fill in page.slot_fills.values()
+    ):
+        return True
+    _, text_chars, table_cells, image_count = _page_content_summary(page, layout)
+    return text_chars >= 12 or table_cells >= 3 or image_count > 0
+
+
+def _apply_narrative_edits(
+    plan: SlidePlan,
+    schema: TemplateSchema,
+    review: NarrativePlanReview,
+    warnings: list[str] | None,
+) -> SlidePlan:
+    layouts = {slide.template_slide_index: slide for slide in schema.slides}
+    edits = sorted(review.pages, key=lambda edit: edit.source_page)
+    pages = []
+    seen = set()
+    for edit in edits:
+        if (
+            edit.source_page < 1
+            or edit.source_page > len(plan.slides)
+            or edit.source_page in seen
+        ):
+            continue
+        seen.add(edit.source_page)
+        page = plan.slides[edit.source_page - 1]
+        layout = layouts[page.template_slide_index]
+        if not _substantive_page(page, layout):
+            continue
+        original_text, _, _, _ = _page_content_summary(page, layout)
+        allowed_facts = numeric_facts(
+            original_text + "\n" + page.rationale + "\n" + page.speaker_notes
+        )
+        edited_facts = numeric_facts(edit.title + "\n" + edit.takeaway)
+        title = edit.title.strip().rstrip("。.")
+        takeaway = edit.takeaway.strip()
+        if edited_facts - allowed_facts:
+            title = next(
+                (
+                    "\n".join(fill.paragraphs)
+                    for slot_id, fill in page.slot_fills.items()
+                    if isinstance(fill, TextFill)
+                    and any(
+                        slot.slot_id == slot_id and slot.role in _TITLE_ROLE
+                        for slot in layout.slots
+                    )
+                ),
+                title,
+            )
+            takeaway = ""
+        fills = dict(page.slot_fills)
+        title_slot = next(
+            (slot for slot in layout.slots if slot.writable and slot.role in _TITLE_ROLE),
+            None,
+        )
+        if title_slot is not None and title:
+            fills[title_slot.slot_id] = _compact_title(title, title_slot)
+        if takeaway:
+            target = next(
+                (
+                    slot for slot in layout.slots
+                    if slot.writable
+                    and slot.slot_type == "text"
+                    and slot.slot_id not in fills
+                    and slot.role not in {"navigation_item"}
+                    and slot.role not in _TITLE_ROLE
+                ),
+                None,
+            )
+            if target is not None:
+                limit = text_limit(target) or 180
+                text = takeaway[:limit].rstrip("，,；; ")
+                fills[target.slot_id] = TextFill(paragraphs=[text])
+        pages.append(page.model_copy(update={
+            "page_number": len(pages) + 1,
+            "slot_fills": fills,
+            "rationale": takeaway or page.rationale,
+        }))
+    if len(pages) < 3:
+        return plan
+    if warnings is not None:
+        warnings.append(f"叙事编辑阶段将页面整理为 {len(pages)} 页，并重写了行动标题与页面结论。")
+    deck_title = review.deck_title.strip()
+    if numeric_facts(deck_title) - numeric_facts(plan.deck_title):
+        deck_title = plan.deck_title
+    return plan.model_copy(update={"deck_title": deck_title or plan.deck_title, "slides": pages})
+
+
+def _promote_table_charts(
+    plan: SlidePlan,
+    schema: TemplateSchema,
+    warnings: list[str] | None,
+) -> SlidePlan:
+    """Turn a bounded set of numeric table pages into chart-with-commentary pages."""
+    from .visual_pipeline import chart_spec_from_table
+
+    layouts = {slide.template_slide_index: slide for slide in schema.slides}
+    palette = [
+        color for name, color in schema.theme_colors.items()
+        if name in {"accent1", "accent2", "accent3", "dk2", "lt2"}
+    ] or ["#2855A3", "#4F8EF7", "#91B8EE", "#65758B", "#EAF2FF"]
+    targets = [
+        layout for layout in schema.slides
+        if layout.usable
+        and layout.layout_type not in {"cover", "agenda", "closing"}
+        and any(slot.slot_type == "image" for slot in layout.slots)
+        and any(slot.slot_type == "text" and slot.role in _TITLE_ROLE for slot in layout.slots)
+    ]
+    if not targets:
+        return plan
+    targets.sort(
+        key=lambda layout: (
+            layout.visual_archetype != "chart_with_commentary",
+            -sum(
+                slot.width_in or 0
+                for slot in layout.slots
+                if slot.slot_type == "image"
+            ),
+        )
+    )
+
+    candidates = []
+    for index, page in enumerate(plan.slides):
+        layout = layouts[page.template_slide_index]
+        table_items = [
+            (slot_id, fill)
+            for slot_id, fill in page.slot_fills.items()
+            if isinstance(fill, TableFill) and fill.headers and fill.rows
+        ]
+        if not table_items:
+            continue
+        title = next(
+            (
+                "\n".join(fill.paragraphs)
+                for slot_id, fill in page.slot_fills.items()
+                if isinstance(fill, TextFill)
+                and any(
+                    slot.slot_id == slot_id and slot.role in _TITLE_ROLE
+                    for slot in layout.slots
+                )
+            ),
+            page.rationale,
+        )
+        for _, fill in table_items:
+            spec = chart_spec_from_table(
+                fill,
+                title=title,
+                width_in=6.2,
+                height_in=3.6,
+                palette=palette,
+            )
+            if spec is not None:
+                candidates.append((index, page, table_items[0][1], len(fill.rows) * len(fill.headers)))
+                break
+    if not candidates:
+        return plan
+    limit = min(4, len(candidates))
+    if len(candidates) > limit:
+        positions = sorted({
+            round(index * (len(candidates) - 1) / max(1, limit - 1))
+            for index in range(limit)
+        })
+        candidates = [candidates[position] for position in positions]
+
+    replacements = {}
+    for index, page, table_fill, _ in candidates:
+        source_layout = layouts[page.template_slide_index]
+        title_fill = next(
+            (
+                fill for slot_id, fill in page.slot_fills.items()
+                if isinstance(fill, TextFill)
+                and any(
+                    slot.slot_id == slot_id and slot.role in _TITLE_ROLE
+                    for slot in source_layout.slots
+                )
+            ),
+            None,
+        )
+        body_fill = max(
+            (
+                fill for slot_id, fill in page.slot_fills.items()
+                if isinstance(fill, TextFill)
+                and any(
+                    slot.slot_id == slot_id and slot.role not in _TITLE_ROLE
+                    and slot.role != "navigation_item"
+                    for slot in source_layout.slots
+                )
+            ),
+            key=lambda fill: sum(len(part) for part in fill.paragraphs),
+            default=None,
+        )
+        if title_fill is None and not page.rationale:
+            continue
+        target = targets[len(replacements) % len(targets)]
+        target_slots = [slot for slot in target.slots if slot.writable]
+        target_title = next(
+            (slot for slot in target_slots if slot.role in _TITLE_ROLE),
+            None,
+        )
+        target_body = next(
+            (
+                slot for slot in target_slots
+                if slot.slot_type == "text"
+                and slot.role not in _TITLE_ROLE
+                and slot.role != "navigation_item"
+            ),
+            None,
+        )
+        if target_title is None or target_body is None:
+            continue
+        fills = {
+            target_title.slot_id: title_fill or _compact_title(page.rationale, target_title),
+            target_body.slot_id: body_fill or TextFill(
+                paragraphs=[page.rationale[: text_limit(target_body) or 120]]
+            ),
+        }
+        replacements[index] = page.model_copy(update={
+            "template_slide_index": target.template_slide_index,
+            "layout_archetype": target.visual_archetype,
+            "visual_route": "sandbox_chart",
+            "slot_fills": fills,
+            "chart_table": table_fill,
+        })
+
+    if not replacements:
+        return plan
+    pages = [replacements.get(index, page) for index, page in enumerate(plan.slides)]
+    if warnings is not None:
+        warnings.append(f"已将 {len(replacements)} 个数值表页转为图表加解读版式。")
+    return plan.model_copy(update={"slides": pages})
+
+
+def _ensure_story_boundaries(
+    plan: SlidePlan,
+    schema: TemplateSchema,
+) -> SlidePlan:
+    """Keep the deck opening and closing in the roles the template provides."""
+    pages = list(plan.slides)
+    cover = next(
+        (layout for layout in schema.slides if layout.usable and layout.layout_type == "cover"),
+        None,
+    )
+    if cover is None and schema.slides and schema.slides[0].usable:
+        cover = schema.slides[0]
+    closing = next(
+        (layout for layout in reversed(schema.slides) if layout.usable and layout.layout_type == "closing"),
+        None,
+    )
+    if cover is not None and pages and pages[0].template_slide_index != cover.template_slide_index:
+        title = TextFill(paragraphs=[plan.deck_title])
+        body = TextFill(paragraphs=[pages[0].rationale] if pages[0].rationale else [])
+        cover_text_slots = sorted(
+            (
+                slot for slot in cover.slots
+                if slot.writable and slot.slot_type == "text" and slot.role != "navigation_item"
+            ),
+            key=lambda slot: (
+                slot.bounds_emu[2] * slot.bounds_emu[3] if slot.bounds_emu else 0,
+                slot.max_chars or 0,
+            ),
+            reverse=True,
+        )
+        cover_title = cover_text_slots[0] if cover_text_slots else None
+        cover_body = next(
+            (slot for slot in cover_text_slots[1:] if slot is not cover_title),
+            None,
+        )
+        fills = {}
+        if cover_title is not None:
+            fills[cover_title.slot_id] = (
+                title if _fits(title, cover_title) else _compact_title(plan.deck_title, cover_title)
+            )
+        if cover_body is not None and body.paragraphs:
+            text = "\n".join(body.paragraphs)
+            limit = text_limit(cover_body) or 80
+            fills[cover_body.slot_id] = TextFill(paragraphs=[text[:limit]])
+        pages.insert(0, SlidePagePlan(
+            page_number=1,
+            template_slide_index=cover.template_slide_index,
+            rationale=plan.deck_title,
+            layout_archetype=cover.visual_archetype,
+            slot_fills=fills,
+        ))
+    if closing is not None and (
+        not pages
+        or pages[-1].template_slide_index != closing.template_slide_index
+    ):
+        pages.append(SlidePagePlan(
+            page_number=len(pages) + 1,
+            template_slide_index=closing.template_slide_index,
+            rationale="保留模板固定致谢页",
+        ))
+    pages = [
+        page.model_copy(update={"page_number": number})
+        for number, page in enumerate(pages, 1)
+    ]
+    return plan.model_copy(update={"slides": pages})
+
+
+def _diversify_text_pages(
+    plan: SlidePlan,
+    schema: TemplateSchema,
+    warnings: list[str] | None,
+) -> SlidePlan:
+    """Avoid repeating the template's dark section-divider page for prose pages."""
+    source_layouts = {slide.template_slide_index: slide for slide in schema.slides}
+    targets = [
+        layout for layout in schema.slides
+        if layout.usable
+        and layout.layout_type not in {"cover", "agenda", "closing", "one_column"}
+        and any(slot.slot_type == "text" and slot.role in _TITLE_ROLE for slot in layout.slots)
+        and any(slot.slot_type == "text" and slot.role not in _TITLE_ROLE for slot in layout.slots)
+    ]
+    if not targets:
+        return plan
+    targets.sort(key=lambda layout: (
+        layout.visual_archetype not in {"two_column", "left_text_right_image", "three_visual_cards"},
+        layout.template_slide_index,
+    ))
+    pages = list(plan.slides)
+    changed = 0
+    for index, page in enumerate(pages):
+        layout = source_layouts[page.template_slide_index]
+        if layout.layout_type != "one_column" or page.chart_table is not None:
+            continue
+        has_visual = any(isinstance(fill, (ImageFill, TableFill)) for fill in page.slot_fills.values())
+        if has_visual:
+            continue
+        title = next(
+            (
+                fill for slot_id, fill in page.slot_fills.items()
+                if isinstance(fill, TextFill)
+                and any(
+                    slot.slot_id == slot_id and slot.role in _TITLE_ROLE
+                    for slot in layout.slots
+                )
+            ),
+            None,
+        )
+        body = max(
+            (
+                fill for slot_id, fill in page.slot_fills.items()
+                if isinstance(fill, TextFill)
+                and any(
+                    slot.slot_id == slot_id and slot.role not in _TITLE_ROLE
+                    for slot in layout.slots
+                )
+            ),
+            key=lambda fill: sum(len(part) for part in fill.paragraphs),
+            default=None,
+        )
+        if title is None and not page.rationale:
+            continue
+        target = targets[(index + changed) % len(targets)]
+        target_title = next(
+            (slot for slot in target.slots if slot.writable and slot.role in _TITLE_ROLE),
+            None,
+        )
+        target_body = next(
+            (
+                slot for slot in target.slots
+                if slot.writable and slot.slot_type == "text" and slot.role not in _TITLE_ROLE
+            ),
+            None,
+        )
+        if target_title is None or target_body is None:
+            continue
+        pages[index] = page.model_copy(update={
+            "template_slide_index": target.template_slide_index,
+            "layout_archetype": target.visual_archetype,
+            "slot_fills": {
+                target_title.slot_id: title or _compact_title(page.rationale, target_title),
+                target_body.slot_id: body or TextFill(),
+            },
+        })
+        changed += 1
+    if changed and warnings is not None:
+        warnings.append(f"已将 {changed} 个连续文字页调整为正文版式，减少章节页重复。")
+    return plan.model_copy(update={"slides": pages})
+
+
+def _deterministic_editorial_prune(
+    plan: SlidePlan,
+    schema: TemplateSchema,
+    maximum: int = 12,
+) -> SlidePlan:
+    layouts = {slide.template_slide_index: slide for slide in schema.slides}
+    indexed = list(enumerate(plan.slides))
+    if len(indexed) <= maximum and all(
+        _substantive_page(page, layouts[page.template_slide_index])
+        for _, page in indexed
+    ):
+        return plan
+    scored = []
+    substantive_indexes = set()
+    for index, page in indexed:
+        layout = layouts[page.template_slide_index]
+        _, chars, cells, images = _page_content_summary(page, layout)
+        score = chars + cells * 8 + images * 40
+        if layout.layout_type in {"cover", "closing"}:
+            score += 10000
+        elif layout.layout_type == "agenda":
+            score += 500
+        substantive = _substantive_page(page, layout)
+        if substantive:
+            substantive_indexes.add(index)
+        else:
+            score -= 10000
+        scored.append((score, -index, page))
+    selection_pool = (
+        [item for item in scored if -item[1] in substantive_indexes]
+        if len(substantive_indexes) >= 4
+        else scored
+    )
+    keep_indexes = {
+        -negative_index
+        for _, negative_index, _ in sorted(selection_pool, reverse=True)[:maximum]
+    }
+    pages = [
+        page.model_copy(update={"page_number": number})
+        for number, (index, page) in enumerate(
+            (item for item in indexed if item[0] in keep_indexes),
+            1,
+        )
+    ]
+    return plan.model_copy(update={"slides": pages})
+
+
+def _editorial_review(
+    plan: SlidePlan,
+    schema: TemplateSchema,
+    client: ModelClient,
+    warnings: list[str] | None,
+) -> SlidePlan:
+    pruned = _deterministic_editorial_prune(plan, schema, maximum=12)
+    if len(pruned.slides) <= 4:
+        return pruned
+    layouts = {slide.template_slide_index: slide for slide in schema.slides}
+    summaries = []
+    for page in pruned.slides:
+        layout = layouts[page.template_slide_index]
+        text, chars, cells, images = _page_content_summary(page, layout)
+        summaries.append({
+            "source_page": page.page_number,
+            "current_title": next(
+                (
+                    "\n".join(fill.paragraphs)[:80]
+                    for slot_id, fill in page.slot_fills.items()
+                    if isinstance(fill, TextFill)
+                    and any(
+                        slot.slot_id == slot_id and slot.role in _TITLE_ROLE
+                        for slot in layout.slots
+                    )
+                ),
+                page.rationale[:80],
+            ),
+            "layout": layout.visual_archetype,
+            "semantic_role": layout.semantic_role,
+            "text_excerpt": text[:900],
+            "substantive_chars": chars,
+            "table_cells": cells,
+            "image_count": images,
+            "substantive": _substantive_page(page, layout),
+            "speaker_notes": page.speaker_notes[:300],
+        })
+    try:
+        review = client.complete(
+            _prompt(NARRATIVE_EDIT_PROMPT, {
+                "target_page_count": "10-12",
+                "deck_title": pruned.deck_title,
+                "pages": summaries,
+            }),
+            NarrativePlanReview,
+        )
+    except (ModelError, ValueError) as exc:
+        if warnings is not None:
+            warnings.append(f"叙事编辑阶段不可用，已按内容密度保留最多 12 页：{exc}")
+        return _deterministic_editorial_prune(
+            _promote_table_charts(
+                _diversify_text_pages(
+                    _ensure_story_boundaries(pruned, schema),
+                    schema,
+                    warnings,
+                ),
+                schema,
+                warnings,
+            ),
+            schema,
+            maximum=12,
+        )
+    edited = _ensure_story_boundaries(
+        _apply_narrative_edits(pruned, schema, review, warnings),
+        schema,
+    )
+    edited = _diversify_text_pages(edited, schema, warnings)
+    edited = _promote_table_charts(edited, schema, warnings)
+    return _deterministic_editorial_prune(edited, schema, maximum=12)
+
+
 def plan_deck(
     schema: TemplateSchema,
     bundle: SourceBundle,
@@ -1056,6 +1628,7 @@ def plan_deck(
     max_context_chars: int | None = None,
     warnings: list[str] | None = None,
     progress: Callable[[str, int | None, int | None], None] | None = None,
+    editorial_review: bool = False,
 ) -> SlidePlan:
     """Generate an outline and fill only validated native template slots."""
     client = client or ModelClient()
@@ -1168,4 +1741,6 @@ def plan_deck(
             progress(f"已编排 {index}/{total} 个页面，生成 {len(planned)} 张幻灯片", index, total)
     result = _separate_visuals(SlidePlan(deck_title=outline.deck_title, slides=planned), layouts, warnings)
     result = _cap_plan_pages(_append_closing_page(result, schema), schema)
+    if editorial_review:
+        result = _editorial_review(result, schema, client, warnings)
     return decorate_plan(result, schema, bundle)

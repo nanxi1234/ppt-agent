@@ -11,6 +11,7 @@ from PIL import Image, ImageOps
 from pptx import Presentation
 from pptx.dml.color import RGBColor
 from pptx.enum.shapes import MSO_SHAPE, PP_PLACEHOLDER
+from pptx.enum.text import PP_ALIGN
 from pptx.opc.constants import RELATIONSHIP_TYPE as RT
 from pptx.opc.serialized import serialize_part_xml
 from pptx.oxml import parse_xml
@@ -361,7 +362,16 @@ def replace_picture(shape, image_path: Path, fit_mode: FitMode = "contain") -> N
     _drop_unused_relations(shape.part, old_ids)
 
 
-def fill_table(table, headers: Sequence[str], rows: Sequence[Sequence[str]], *, compact_groups: bool = False) -> None:
+def fill_table(
+    table,
+    headers: Sequence[str],
+    rows: Sequence[Sequence[str]],
+    *,
+    compact_groups: bool = False,
+    accent_hex: str | None = None,
+    light_hex: str | None = None,
+    dark_hex: str | None = None,
+) -> None:
     """Mutate native cells and copy the final styled row when growth is required."""
     display_rows = []
     previous_label = ""
@@ -392,6 +402,24 @@ def fill_table(table, headers: Sequence[str], rows: Sequence[Sequence[str]], *, 
         for cell in row.cells:
             value = "" if cell.is_spanned else next(value_iter, "")
             replace_text(cell.text_frame, [value])
+            is_header = bool(headers) and row_index == 0
+            if is_header and _rgb(accent_hex):
+                cell.fill.solid()
+                cell.fill.fore_color.rgb = _rgb(accent_hex)
+            elif row_index % 2 == 0 and _rgb(light_hex):
+                cell.fill.solid()
+                cell.fill.fore_color.rgb = _rgb(light_hex)
+            text_color = RGBColor(255, 255, 255) if is_header else _rgb(dark_hex)
+            for paragraph in cell.text_frame.paragraphs:
+                if re.fullmatch(r"[\s+\-−\d.,%‰/×xX()（）~～]+", paragraph.text):
+                    paragraph.alignment = PP_ALIGN.RIGHT
+                elif is_header:
+                    paragraph.alignment = PP_ALIGN.LEFT
+                for run in paragraph.runs:
+                    if text_color is not None:
+                        run.font.color.rgb = text_color
+                    if is_header:
+                        run.font.bold = True
 
 
 def _fit_table_to_slide(shape, slide_height: int) -> None:
@@ -671,7 +699,15 @@ def build_pptx(
                     _reduce_font(shape, slide, points)
             elif slot.slot_type == "table":
                 if isinstance(fill, TableFill) and any(cell.strip() for row in [fill.headers, *fill.rows] for cell in row):
-                    fill_table(shape.table, fill.headers, fill.rows, compact_groups=bool(schema.layout_revision))
+                    fill_table(
+                        shape.table,
+                        fill.headers,
+                        fill.rows,
+                        compact_groups=bool(schema.layout_revision),
+                        accent_hex=schema.theme_colors.get("accent1"),
+                        light_hex=schema.theme_colors.get("lt2"),
+                        dark_hex=schema.theme_colors.get("dk1"),
+                    )
                     _fit_table_to_slide(shape, prs.slide_height)
                 elif schema.layout_revision:
                     _discard_shape(shape)

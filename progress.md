@@ -124,6 +124,34 @@ $env:PYTHONUTF8='1'
   - Both are applied by `src/pptx_builder.py` when the page uses the
     `editable_diagram` route.
 
+## Quality Pipeline
+
+- Model mode now defaults on the upload page; the offline route is retained as
+  a limited preview rather than the recommended delivery path.
+- Added a narrative-editor pass inspired by PPT Master's communication contract
+  and page-rhythm rules.
+  - Selects a 10-12 page presentation roster.
+  - Removes blank, duplicate, fragment-title, and repeated table pages.
+  - Rewrites page titles as supported action/topic titles.
+  - Adds a grounded per-page takeaway where the template has an empty aside or
+    commentary slot.
+- Added deterministic page-boundary handling:
+  - Restores a template cover when the plan starts on a body prototype.
+  - Restores the template closing slide when the editor drops it.
+  - Replaces repeated dark section-divider pages with content-oriented layouts.
+- Added bounded table-to-chart promotion:
+  - Up to four numeric table pages become chart-with-commentary pages.
+  - Exact or non-numeric tables remain native PowerPoint tables.
+  - Cached chart tables are rendered through the existing chart pipeline.
+- Added table capacity degradation:
+  - Oversized tables retain the rows and columns that fit and emit a warning;
+    they no longer abort the entire job.
+- Added native table styling for headers, alternating row fills, numeric
+  alignment and dark/light contrast.
+- Added regression coverage for narrative editing, page-count pruning,
+  table-to-chart promotion, cover/closing restoration and static asset
+  revalidation.
+
 ## Release
 
 - Railway deployment `7dc335d0-9d81-4a00-91fa-44ea085ae0f0` succeeded.

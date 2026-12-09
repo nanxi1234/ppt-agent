@@ -629,6 +629,7 @@ class TrialJobs:
                     client=client,
                     warnings=warnings,
                     progress=partial(self.stage, job, "plan"),
+                    editorial_review=True,
                 )
             plan = decorate_plan(plan, schema, bundle)
             warnings.extend(warning for warning in bundle.warnings if warning not in warnings)
@@ -708,6 +709,7 @@ class TrialJobs:
                 plan = plan_deck(
                     schema, bundle, client=client, warnings=warnings,
                     progress=partial(self.stage, job, "plan"),
+                    editorial_review=True,
                 )
                 warnings.extend(warning for warning in bundle.warnings if warning not in warnings)
                 plan = VisualPipeline(job.directory).prepare(schema, bundle, plan)

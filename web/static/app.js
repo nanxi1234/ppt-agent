@@ -156,7 +156,12 @@ function renderSourceState() {
   $("submit-loader").hidden = !state.busy;
   $("template-drop").disabled = state.busy;
   $("materials-drop").disabled = state.busy;
-  $("model-mode").disabled = state.busy || !state.config?.model_available;
+  const modelAvailable = Boolean(state.config?.model_available);
+  $("model-mode").disabled = state.busy || !modelAvailable;
+  if (!modelAvailable) {
+    const localMode = document.querySelector('input[name="mode"][value="local"]');
+    if (localMode) localMode.checked = true;
+  }
   $("model-label").textContent = state.config?.model_label || "DeepSeek 规划";
   $("skip-qa").disabled = state.busy || !state.config?.vlm_available;
 }

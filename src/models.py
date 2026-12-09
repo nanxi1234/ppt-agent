@@ -315,6 +315,7 @@ class SlidePagePlan(Contract):
     template_slide_index: NonNegativeInt
     rationale: str = ""
     slot_fills: dict[Identifier, SlotFill] = Field(default_factory=dict)
+    chart_table: TableFill | None = None
     section_idx: NonNegativeInt = 0
     section_title: str = ""
     visual_route: VisualRoute = "native_table_or_chart"
@@ -347,6 +348,17 @@ class OutlinePage(Contract):
 class Outline(Contract):
     deck_title: Identifier
     slides: list[OutlinePage] = Field(min_length=1)
+
+
+class NarrativePageEdit(Contract):
+    source_page: PositiveInt
+    title: str = Field(min_length=1, max_length=72)
+    takeaway: str = Field(default="", max_length=220)
+
+
+class NarrativePlanReview(Contract):
+    deck_title: Identifier
+    pages: list[NarrativePageEdit] = Field(min_length=1, max_length=14)
 
 
 class QAIssue(Contract):
