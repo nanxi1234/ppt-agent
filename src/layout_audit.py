@@ -8,9 +8,9 @@ from pathlib import Path
 import re
 
 from pptx import Presentation
-from pptx.enum.shapes import MSO_SHAPE_TYPE, PP_PLACEHOLDER
+from pptx.enum.shapes import PP_PLACEHOLDER
 from pptx.shapes.picture import Picture
-from pptx.util import Emu, Pt
+from pptx.util import Emu
 
 from .models import TemplateSchema
 from .pptx_geometry import intersection_ratio, rotated_bounds, walk_slide_shapes

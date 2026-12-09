@@ -56,3 +56,20 @@ def test_incompatible_upload_reports_error():
     image_slot = _slot("image", "image", aspect_ratio=2)
     with pytest.raises(LocalPreviewError, match="没有可放入模板"):
         plan_local_preview(_schema((image_slot,)), SourceBundle(bundle_id="local", sections=[_source("真实内容")]))
+
+
+def test_local_preview_has_a_bounded_page_count():
+    slot = _slot("body", "text", max_chars=8, max_bullets=1)
+    sections = [
+        SourceSection(
+            section_id=f"text_{index}",
+            source_id="source_1",
+            title=f"第 {index} 节",
+            content_markdown="这是用于测试本地预览分页上限的正文内容。",
+        )
+        for index in range(100)
+    ]
+    bundle = SourceBundle(bundle_id="local", sections=sections)
+    plan = plan_local_preview(_schema((slot,)), bundle)
+    assert len(plan.slides) <= 14
+    assert any("最多生成 14 页" in warning for warning in bundle.warnings)

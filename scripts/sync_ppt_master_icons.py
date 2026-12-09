@@ -10,6 +10,7 @@ import json
 import re
 import shutil
 import sys
+import tarfile
 from pathlib import Path
 
 
@@ -25,6 +26,7 @@ SOURCE = (
 )
 TARGET = ROOT / "assets" / "icons"
 RAW = TARGET / "raw"
+ARCHIVE = TARGET / "raw.tar.gz"
 INDEX = TARGET / "icon_index.json"
 ALIASES = TARGET / "zh_alias_map.json"
 
@@ -239,8 +241,10 @@ def main() -> int:
         ),
         encoding="utf-8",
     )
+    with tarfile.open(ARCHIVE, "w:gz") as archive:
+        archive.add(RAW, arcname=".")
     print(
-        f"SYNCED_ICONS={len(icons)} INDEX={INDEX} ALIASES={len(ZH_ALIASES)}"
+        f"SYNCED_ICONS={len(icons)} INDEX={INDEX} ALIASES={len(ZH_ALIASES)} ARCHIVE={ARCHIVE}"
     )
     return 0
 

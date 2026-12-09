@@ -25,6 +25,8 @@ COPY core ./core
 COPY src ./src
 COPY web ./web
 COPY assets ./assets
+COPY scripts ./scripts
+RUN python scripts/ensure_ppt_master_icons.py
 
 RUN useradd --create-home --uid 10001 appuser \
     && mkdir -p /tmp/ppt-agent-jobs /tmp/ppt-agent-templates \

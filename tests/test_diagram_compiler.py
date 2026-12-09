@@ -1,5 +1,6 @@
 from pathlib import Path
 
+import pytest
 from pptx import Presentation
 from pptx.util import Inches
 
@@ -36,6 +37,14 @@ def test_compile_diagram_creates_editable_shapes_and_connectors():
     assert all(shape.has_text_frame and shape.text_frame.text for shape in shapes)
     assert not any(getattr(shape, "has_chart", False) for shape in shapes)
     assert len(slide.shapes) == 5
+
+
+def test_matrix_diagram_rejects_items_that_would_be_dropped():
+    with pytest.raises(ValueError, match="最多只能包含 4 个条目"):
+        DiagramSpec(
+            kind="matrix_2x2",
+            items=[DiagramItem(title=str(index)) for index in range(5)],
+        )
 
 
 def test_build_pptx_supports_editable_diagram_route(tmp_path: Path):

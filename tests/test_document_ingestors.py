@@ -8,6 +8,7 @@ from pptx import Presentation
 from pptx.util import Inches
 
 from src.ingestors import IngestionRouter
+from src.ingestors.pdf_ingestor import _figure_cluster
 from src.models import MediaUnderstanding
 
 
@@ -71,6 +72,18 @@ def test_pdf_crops_vector_figure_using_caption_anchor(tmp_path):
     assert bundle.images[0].caption.startswith("Figure 1.")
     assert bundle.images[0].width > 300
     assert bundle.sections[0].related_image_ids == [bundle.images[0].image_id]
+
+
+def test_pdf_figure_cluster_does_not_union_distant_vector_graphics():
+    page = pymupdf.Rect(0, 0, 600, 800)
+    candidates = [
+        pymupdf.Rect(80, 260, 280, 360),
+        pymupdf.Rect(300, 260, 520, 360),
+        pymupdf.Rect(80, 80, 520, 180),
+    ]
+    cluster = _figure_cluster(candidates, page)
+    assert len(cluster) == 2
+    assert all(rect.y0 >= 260 for rect in cluster)
 
 
 def test_docx_keeps_heading_table_paragraph_order_and_image_links(tmp_path):

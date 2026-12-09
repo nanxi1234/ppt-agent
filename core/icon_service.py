@@ -37,6 +37,10 @@ _STYLE_ALIASES = {
 
 @lru_cache(maxsize=1)
 def _catalog() -> tuple[list[dict], dict[str, str], dict[str, dict]]:
+    if not RAW_ROOT.is_dir() or sum(1 for _path in RAW_ROOT.rglob("*.svg")) < 10_000:
+        from scripts.ensure_ppt_master_icons import extract_archive
+
+        extract_archive(ICON_ROOT / "raw.tar.gz", RAW_ROOT)
     payload = json.loads(INDEX_PATH.read_text(encoding="utf-8"))
     icons = payload.get("icons", [])
     aliases = json.loads(ALIAS_PATH.read_text(encoding="utf-8")) if ALIAS_PATH.is_file() else {}

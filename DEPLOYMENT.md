@@ -45,6 +45,10 @@ PYTHONUTF8=1
 PPT_TRIAL_JOB_DIR=/tmp/ppt-agent-jobs
 PPT_TEMPLATE_DIR=/tmp/ppt-agent-templates
 PPT_TRIAL_RETENTION_SECONDS=1800
+PPT_TRIAL_MAX_JOBS=50
+PPT_TRIAL_MAX_AWAITING_JOBS=20
+PPT_TEMPLATE_MAX_COUNT=100
+PPT_TEMPLATE_MAX_BYTES=2147483648
 MAX_CONTEXT_CHARS=80000
 DEFAULT_MAX_QA_ROUNDS=2
 ```
@@ -73,7 +77,7 @@ PPT_TRIAL_ORIGIN=https://ppt-agent-production-4c3b9f47.up.railway.app
 PPT_TRIAL_AUTH_TOKEN=<建议设置>
 ```
 
-`PPT_TRIAL_ORIGIN` 必须与实际 Railway 域名一致。设置 `PPT_TRIAL_AUTH_TOKEN` 后，首次打开工作台时需要输入令牌，页面只会将其保存在当前浏览器会话中。
+`PPT_TRIAL_ORIGIN` 必须与实际 Railway 域名一致。设置 `PPT_TRIAL_AUTH_TOKEN` 后，首次打开工作台时需要输入令牌，页面只会将其保存在当前浏览器会话中。工作台会同时使用请求头和同源 Cookie 访问 JSON、预览图片与下载文件。
 
 ## 健康检查
 
@@ -103,5 +107,6 @@ Invoke-RestMethod "$PUBLIC_URL/api/config"
 
 - Railway 容器文件系统不是永久存储。任务文件保存在 `/tmp/ppt-agent-jobs`，并按 `PPT_TRIAL_RETENTION_SECONDS` 自动清理。
 - Docker 镜像包含 LibreOffice、中文字体和字体渲染依赖，首次构建通常需要数分钟。
+- Docker 构建会从仓库内 `assets/icons/raw.tar.gz` 恢复 12,000+ SVG 图标，因此直接使用 GitHub/Railway 的仓库构建也能获得完整图标库。
 - 实例重启后，未过期任务可能丢失；生成稿应在任务有效期内存档。
 - 生产环境应配置 `PPT_TRIAL_AUTH_TOKEN`，避免公网访客直接触发模型调用。

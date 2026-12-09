@@ -4,11 +4,7 @@ from PIL import Image
 from pptx import Presentation
 from pptx.util import Inches, Pt
 
-from src.layout_audit import (
-    audit_pptx_layout,
-    estimate_table_rendered_bounds,
-    estimate_text_rendered_bounds,
-)
+from src.layout_audit import audit_pptx_layout
 from src.models import SlidePagePlan, TemplateSlideSchema, TemplateSlot, TextFill
 from src.planner import _cut, _trim_redundant_continuations
 from src.pptx_geometry import rotated_bounds, walk_slide_shapes

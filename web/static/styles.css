@@ -520,6 +520,10 @@ h1, h2, h3, p, dl, dd { margin: 0; }
 .natural-refine button:disabled { opacity: .5; }
 .delivery-side { display: grid; align-content: start; gap: 14px; }
 .quality-card, .notes-card { padding: 20px; }
+.quality-card.is-failed { border-color: #f0b6a8; background: #fff8f5; }
+.quality-card.is-skipped { border-color: #e7d3a8; background: #fffdf5; }
+.quality-card.is-failed .checkmark { background: #c55f55; box-shadow: 0 0 0 7px rgba(197, 95, 85, .1); }
+.quality-card.is-skipped .checkmark { background: #c69a3b; box-shadow: 0 0 0 7px rgba(198, 154, 59, .1); }
 .quality-head { display: flex; align-items: center; gap: 11px; }
 .checkmark { display: grid; place-items: center; width: 38px; height: 38px; flex: 0 0 38px; border-radius: 50%; color: white; background: var(--mint); font-size: 1rem; font-weight: 900; box-shadow: 0 0 0 7px rgba(56, 167, 123, .1); }
 .quality-head strong { font-size: .83rem; }

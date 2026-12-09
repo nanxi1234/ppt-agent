@@ -12,6 +12,35 @@ from .base import BaseIngestor, IngestContext
 _FIGURE_CAPTION = re.compile(r"^\s*(?:图|figure|fig\.?)\s*\d+", re.I)
 
 
+def _nearby_graphic(a: pymupdf.Rect, b: pymupdf.Rect, page_rect: pymupdf.Rect) -> bool:
+    gap_x = max(6, page_rect.width * 0.04)
+    gap_y = max(6, page_rect.height * 0.04)
+    return not (
+        a.x1 < b.x0 - gap_x
+        or b.x1 < a.x0 - gap_x
+        or a.y1 < b.y0 - gap_y
+        or b.y1 < a.y0 - gap_y
+    )
+
+
+def _figure_cluster(
+    candidates: list[pymupdf.Rect],
+    page_rect: pymupdf.Rect,
+) -> list[pymupdf.Rect]:
+    """Keep only the nearest connected set of vector graphics."""
+    remaining = list(candidates)
+    cluster = [remaining.pop(0)]
+    changed = True
+    while changed:
+        changed = False
+        for rect in list(remaining):
+            if any(_nearby_graphic(rect, member, page_rect) for member in cluster):
+                cluster.append(rect)
+                remaining.remove(rect)
+                changed = True
+    return cluster
+
+
 def _table_assets(page: pymupdf.Page, title: str, ctx: IngestContext) -> list[str]:
     tables = []
     try:
@@ -102,8 +131,9 @@ def _caption_figure_assets(
         ]
         if not candidates:
             continue
+        candidates.sort(key=lambda rect: (caption_rect.y0 - rect.y1, -rect.width * rect.height))
         clip = pymupdf.Rect(candidates[0])
-        for rect in candidates[1:]:
+        for rect in _figure_cluster(candidates, page_rect)[1:]:
             clip |= rect
         pad_x = max(8, page_rect.width * 0.015)
         pad_y = max(8, page_rect.height * 0.015)

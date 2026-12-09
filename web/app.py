@@ -19,6 +19,7 @@ from functools import partial
 from hashlib import file_digest
 from pathlib import Path
 from typing import Literal
+from urllib.parse import unquote
 from uuid import uuid4
 from zipfile import BadZipFile, ZipFile
 
@@ -30,6 +31,7 @@ from pydantic import BaseModel, Field
 from starlette.datastructures import UploadFile
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from core.qc_reflector import run_code_quality_gate
 from src.config import Settings
 from src.distiller import DocumentDistiller
 from src.layout_audit import audit_pptx_layout
@@ -44,6 +46,7 @@ from src.models import (
     SlidePlan,
     SourceBundle,
     TemplateSchema,
+    TemplateSlideSchema,
     TextFill,
     VisualRoute,
 )
@@ -58,6 +61,10 @@ MAX_FILES = 24
 MAX_TOTAL_MB = 96
 MAX_BYTES = MAX_TOTAL_MB * 1024**2
 RETENTION_SECONDS = max(60, int(os.getenv("PPT_TRIAL_RETENTION_SECONDS", "3600") or "3600"))
+MAX_RETAINED_JOBS = max(10, int(os.getenv("PPT_TRIAL_MAX_JOBS", "50") or "50"))
+MAX_AWAITING_JOBS = max(5, int(os.getenv("PPT_TRIAL_MAX_AWAITING_JOBS", "20") or "20"))
+TEMPLATE_MAX_COUNT = max(10, int(os.getenv("PPT_TEMPLATE_MAX_COUNT", "100") or "100"))
+TEMPLATE_MAX_BYTES = max(256 * 1024**2, int(os.getenv("PPT_TEMPLATE_MAX_BYTES", str(2 * 1024**3)) or str(2 * 1024**3)))
 STATIC = Path(__file__).with_name("static")
 JOB_ROOT = Path(os.getenv("PPT_TRIAL_JOB_DIR") or (STATIC.parents[1] / "work" / "upload-trial-jobs"))
 TEMPLATE_ROOT = Path(
@@ -88,6 +95,7 @@ class JobProgress:
 class PlanPageEdit(BaseModel):
     page_number: int = Field(ge=1)
     include: bool = True
+    title: str | None = Field(default=None, min_length=1, max_length=120)
     layout_archetype: LayoutArchetype | None = None
     visual_route: VisualRoute | None = None
 
@@ -107,8 +115,44 @@ class RegenerateSlideRequest(BaseModel):
     instruction: str = Field(min_length=1, max_length=500)
 
 
-def apply_plan_edits(plan: SlidePlan, request: ConfirmPlanRequest) -> SlidePlan:
+def _is_title_slot(slot) -> bool:
+    return slot.role in {"slide_title", "title"} or slot.slot_role == "title"
+
+
+def _title_slot_id(page: SlidePagePlan, layout: TemplateSlideSchema) -> str | None:
+    title_slots = [slot for slot in layout.slots if slot.writable and _is_title_slot(slot)]
+    if not title_slots:
+        return None
+    return next(
+        (slot.slot_id for slot in title_slots if slot.slot_id in page.slot_fills),
+        title_slots[0].slot_id,
+    )
+
+
+def _has_editable_title(page: SlidePagePlan, schema: TemplateSchema | None) -> bool:
+    if schema is None:
+        return True
+    layout = next(
+        (
+            slide for slide in schema.slides
+            if slide.template_slide_index == page.template_slide_index
+        ),
+        None,
+    )
+    return bool(layout and _title_slot_id(page, layout))
+
+
+def apply_plan_edits(
+    plan: SlidePlan,
+    request: ConfirmPlanRequest,
+    schema: TemplateSchema | None = None,
+) -> SlidePlan:
     edits = {edit.page_number: edit for edit in request.pages}
+    layouts = (
+        {slide.template_slide_index: slide for slide in schema.slides}
+        if schema is not None
+        else {}
+    )
     pages = []
     for page in plan.slides:
         edit = edits.get(page.page_number)
@@ -120,6 +164,17 @@ def apply_plan_edits(plan: SlidePlan, request: ConfirmPlanRequest) -> SlidePlan:
                 updates["layout_archetype"] = edit.layout_archetype
             if edit.visual_route is not None:
                 updates["visual_route"] = edit.visual_route
+            if edit.title is not None:
+                title = edit.title.strip()
+                if not title:
+                    raise ValueError(f"第 {page.page_number} 页标题不能为空")
+                layout = layouts.get(page.template_slide_index)
+                title_slot_id = _title_slot_id(page, layout) if layout is not None else None
+                if title_slot_id is None:
+                    raise ValueError(f"第 {page.page_number} 页没有可编辑标题槽位")
+                fills = dict(page.slot_fills)
+                fills[title_slot_id] = TextFill(paragraphs=[title])
+                updates["slot_fills"] = fills
         if not request.enable_speaker_notes:
             updates["speaker_notes"] = ""
         pages.append(page.model_copy(update=updates))
@@ -136,6 +191,84 @@ def apply_plan_edits(plan: SlidePlan, request: ConfirmPlanRequest) -> SlidePlan:
         "navigation_labels": labels or plan.navigation_labels,
         "enable_speaker_notes": request.enable_speaker_notes,
     })
+
+
+def _navigation_section_indexes(
+    plan: SlidePlan,
+    schema: TemplateSchema,
+) -> dict[int, int]:
+    """Recompute section positions from the slide order and navigation labels."""
+    labels = plan.navigation_labels or [item.label for item in schema.navigation.items]
+    if not labels:
+        labels = ["研究背景", "核心问题", "方法设计", "实验分析", "结论展望"]
+    labels = labels[:5]
+    layouts = {slide.template_slide_index: slide for slide in schema.slides}
+    content_indexes = [
+        index
+        for index, page in enumerate(plan.slides)
+        if layouts.get(page.template_slide_index) is not None
+        and layouts[page.template_slide_index].layout_type not in {"cover", "agenda", "closing"}
+    ]
+    chunk = max(1, (len(content_indexes) + len(labels) - 1) // len(labels))
+    return {
+        page_index: min(len(labels) - 1, ordinal // chunk)
+        for ordinal, page_index in enumerate(content_indexes)
+    }
+
+
+def _remap_slot_fills(
+    page: SlidePagePlan,
+    source_layout: TemplateSlideSchema,
+    target_layout: TemplateSlideSchema,
+) -> dict:
+    """Map fills by type and title/body role without silently dropping content."""
+    source_slots = {slot.slot_id: slot for slot in source_layout.slots}
+    targets = [slot for slot in target_layout.slots if slot.writable]
+    used: set[str] = set()
+    remapped = {}
+    for slot_id, fill in page.slot_fills.items():
+        source_slot = source_slots.get(slot_id)
+        source_title = _is_title_slot(source_slot) if source_slot is not None else False
+        candidates = [
+            slot
+            for slot in targets
+            if slot.slot_id not in used
+            and slot.slot_type == fill.type
+            and _is_title_slot(slot) == source_title
+        ]
+        if not candidates:
+            raise ValueError(
+                f"版式 {target_layout.layout_type} 无法承载当前页的 {fill.type} 内容"
+            )
+        target = candidates[0]
+        remapped[target.slot_id] = fill
+        used.add(target.slot_id)
+    return remapped
+
+
+def _trim_text_preserving_numbers(paragraph: str) -> str:
+    target = max(1, math.ceil(len(paragraph) * 0.75))
+    if len(paragraph) <= target:
+        return paragraph
+    clauses = re.findall(r".+?(?:[，,；;。！？!?]|$)", paragraph)
+    if len(clauses) <= 1:
+        return (
+            paragraph[:target].rstrip("，,；; ")
+            if not re.search(r"\d", paragraph)
+            else paragraph
+        )
+    kept = clauses[:]
+    for index in range(len(clauses) - 1, -1, -1):
+        if sum(len(item) for item in kept) <= target:
+            break
+        if re.search(r"\d", clauses[index]):
+            continue
+        candidate = kept[:index] + kept[index + 1:]
+        if candidate and bool(re.search(r"\d", "".join(candidate))) == bool(
+            re.search(r"\d", paragraph)
+        ):
+            kept = candidate
+    return "".join(kept).strip()
 
 
 def apply_repaint(
@@ -156,13 +289,10 @@ def apply_repaint(
         fills = {}
         for slot_id, fill in page.slot_fills.items():
             if isinstance(fill, TextFill):
-                paragraphs = []
-                for paragraph in fill.paragraphs:
-                    if re.search(r"\d", paragraph):
-                        paragraphs.append(paragraph)
-                        continue
-                    target = max(1, math.ceil(len(paragraph) * 0.75))
-                    paragraphs.append(paragraph[:target].rstrip("，,；; "))
+                paragraphs = [
+                    _trim_text_preserving_numbers(paragraph)
+                    for paragraph in fill.paragraphs
+                ]
                 fills[slot_id] = TextFill(paragraphs=paragraphs)
             else:
                 fills[slot_id] = fill
@@ -174,28 +304,35 @@ def apply_repaint(
             if isinstance(fill, TextFill)
         }
     elif request.action == "switch_layout":
-        used_types = {fill.type for fill in page.slot_fills.values()}
-        layouts = [
-            layout for layout in schema.slides
-            if layout.usable and used_types <= set(layout.supported_elements)
-        ]
+        layouts = [layout for layout in schema.slides if layout.usable]
         if not layouts:
             raise ValueError("没有可承载当前内容的其它版式")
+        source_layout = next(
+            (
+                layout for layout in layouts
+                if layout.template_slide_index == page.template_slide_index
+            ),
+            None,
+        )
+        if source_layout is None:
+            raise ValueError("当前页模板版式不可用")
+        candidates = []
+        for layout in layouts:
+            try:
+                remapped = _remap_slot_fills(page, source_layout, layout)
+            except ValueError:
+                continue
+            candidates.append((layout, remapped))
+        if not candidates:
+            raise ValueError("没有可承载当前内容且不丢内容的其它版式")
         current = next(
-            (index for index, layout in enumerate(layouts)
+            (index for index, (layout, _) in enumerate(candidates)
              if layout.template_slide_index == page.template_slide_index),
             -1,
         )
-        layout = layouts[(current + 1) % len(layouts)]
-        available = {
-            kind: [slot for slot in layout.slots if slot.slot_type == kind]
-            for kind in ("text", "image", "table")
-        }
-        remapped = {}
-        for fill in page.slot_fills.values():
-            candidates = available.get(fill.type, [])
-            if candidates:
-                remapped[candidates.pop(0).slot_id] = fill
+        if len(candidates) == 1:
+            raise ValueError("没有可承载当前内容的其它版式")
+        layout, remapped = candidates[(current + 1) % len(candidates)]
         updates.update({
             "template_slide_index": layout.template_slide_index,
             "layout_archetype": layout.visual_archetype,
@@ -208,7 +345,9 @@ def apply_repaint(
         }
         updates["visual_route"] = "ai_concept_illustration"
     elif request.action == "fix_nav_highlight":
-        updates["section_idx"] = page.section_idx
+        updates["section_idx"] = _navigation_section_indexes(plan, schema).get(
+            page_index, page.section_idx
+        )
     pages = list(plan.slides)
     pages[page_index] = page.model_copy(update=updates)
     return plan.model_copy(update={"slides": pages})
@@ -230,6 +369,8 @@ class Job:
     material_files: list[str] = field(default_factory=list)
     generation_mode: Literal["local", "model"] = "local"
     skip_qa: bool = False
+    qa_status: Literal["passed", "failed", "skipped"] | None = None
+    code_quality: dict | None = None
 
     def workflow_state(self) -> WorkflowState:
         if self.status == "awaiting_confirmation":
@@ -261,6 +402,8 @@ class Job:
             "progress": asdict(self.progress),
             "error": self.error,
             "warnings": self.warnings.copy(),
+            "qa_status": self.qa_status,
+            "code_quality": self.code_quality,
             "page_count": self.page_count,
             "download_url": f"{base}/download" if self.status == "completed" else None,
             "previews": [f"{base}/preview/{index}" for index in range(1, self.preview_count + 1)],
@@ -301,10 +444,24 @@ class TrialJobs:
             except (OSError, ValueError, KeyError, TypeError):
                 shutil.rmtree(directory, ignore_errors=True)
                 continue
+            if job.status == "completed" and job.qa_status is None:
+                try:
+                    qa_data = json.loads((directory / "full_qa.json").read_text(encoding="utf-8"))
+                    status = qa_data.get("status")
+                    job.qa_status = (
+                        status if status in {"passed", "failed", "skipped"} else None
+                    )
+                    job.code_quality = qa_data.get("code_quality")
+                    self.save(job)
+                except (OSError, ValueError, TypeError):
+                    pass
             if job.status in ("queued", "running"):
                 self.fail(job, "生成服务在任务完成前停止。请重新上传文件并生成。", job.warnings)
                 shutil.rmtree(directory / "inputs", ignore_errors=True)
             elif job.status == "awaiting_confirmation":
+                if job.expires_at is None:
+                    job.expires_at = time.time() + RETENTION_SECONDS
+                    self.save(job)
                 stored_inputs = [
                     path
                     for path in [job.template_file, *job.material_files]
@@ -337,6 +494,8 @@ class TrialJobs:
                 self.jobs.pop(key) for key, job in list(self.jobs.items())
                 if job.expires_at is not None and job.expires_at <= now
             ]
+            for job in expired:
+                self.job_locks.pop(job.job_id, None)
         for job in expired:
             shutil.rmtree(job.directory, ignore_errors=True)
 
@@ -344,6 +503,8 @@ class TrialJobs:
         self, job: Job, template: Path, materials: list[str], mode: str, skip_qa: bool,
     ) -> None:
         with self.lock:
+            if len(self.jobs) >= MAX_RETAINED_JOBS:
+                raise HTTPException(429, "当前保留任务过多，请稍后重试。")
             busy = sum(item.status in ("queued", "running") for item in self.jobs.values())
             if busy >= 6:
                 raise HTTPException(429, "已有生成任务在处理，请稍后重试。")
@@ -360,6 +521,11 @@ class TrialJobs:
         skip_qa: bool,
     ) -> None:
         with self.lock:
+            if len(self.jobs) >= MAX_RETAINED_JOBS:
+                raise HTTPException(429, "当前保留任务过多，请稍后重试。")
+            awaiting = sum(item.status == "awaiting_confirmation" for item in self.jobs.values())
+            if awaiting >= MAX_AWAITING_JOBS:
+                raise HTTPException(429, "等待确认的任务过多，请稍后重试。")
             busy = sum(item.status in ("queued", "running") for item in self.jobs.values())
             if busy >= 6:
                 raise HTTPException(429, "已有生成任务在处理，请稍后重试。")
@@ -377,10 +543,16 @@ class TrialJobs:
         with self.lock:
             if job.status not in {"awaiting_confirmation", "completed"}:
                 raise HTTPException(409, "当前任务状态不能继续生成。")
+            busy = sum(item.status in ("queued", "running") for item in self.jobs.values())
+            if busy >= 6:
+                raise HTTPException(429, "已有生成任务在处理，请稍后重试。")
             job.status = "running"
             job.stage = message
             job.progress = JobProgress("plan")
             job.error = None
+            job.qa_status = None
+            job.code_quality = None
+            job.expires_at = None
             self.save(job)
         self.pool.submit(self.resume_after_confirmation, job)
 
@@ -392,6 +564,13 @@ class TrialJobs:
 
     def get_job_lock(self, job_id: str) -> threading.RLock:
         with self.lock:
+            job = self.jobs.get(job_id)
+            if job is None or (job.expires_at is not None and job.expires_at <= time.time()):
+                raise HTTPException(404, "找不到此试用任务，或文件已过期。")
+            return self.job_locks.setdefault(job_id, threading.RLock())
+
+    def _job_lock(self, job_id: str) -> threading.RLock:
+        with self.lock:
             return self.job_locks.setdefault(job_id, threading.RLock())
 
     def stage(
@@ -402,6 +581,7 @@ class TrialJobs:
             job.status = "running"
             job.stage = message
             job.progress = JobProgress(phase, done, total)
+            job.expires_at = None
 
     def prepare_for_confirmation(
         self,
@@ -451,6 +631,7 @@ class TrialJobs:
                     progress=partial(self.stage, job, "plan"),
                 )
             plan = decorate_plan(plan, schema, bundle)
+            warnings.extend(warning for warning in bundle.warnings if warning not in warnings)
             (job.directory / "source_bundle.json").write_text(
                 bundle.model_dump_json(indent=2), encoding="utf-8"
             )
@@ -464,7 +645,7 @@ class TrialJobs:
                 job.page_count = len(plan.slides)
                 job.warnings = warnings
                 job.error = None
-                job.expires_at = None
+                job.expires_at = time.time() + RETENTION_SECONDS
                 job.skip_qa = skip_qa
                 self.save(job)
         except (BadZipFile, PythonPptxError):
@@ -486,6 +667,8 @@ class TrialJobs:
         workspace = template.parent.parent
         warnings = []
         output = job.directory / "output.pptx"
+        qa_status = None
+        code_quality = None
         try:
             settings = Settings.from_env()
             local = mode == "local"
@@ -509,17 +692,24 @@ class TrialJobs:
             self.stage(job, "plan", "规划页面并填充原生槽位")
             if local:
                 plan = plan_local_preview(schema, bundle)
+                warnings.extend(warning for warning in bundle.warnings if warning not in warnings)
                 plan = VisualPipeline(job.directory).prepare(
                     schema, bundle, plan, allow_remote_visuals=False
                 )
                 self.stage(job, "build", "构建可编辑的 PowerPoint")
                 build_pptx(template, schema, bundle, plan, output)
-                warnings.extend(issue.detail for issue in audit_pptx_layout(output, schema))
+                layout_issues = audit_pptx_layout(output, schema)
+                warnings.extend(issue.detail for issue in layout_issues)
+                gate = run_code_quality_gate(output, schema, plan)
+                code_quality = gate.model_dump(mode="json")
+                qa_status = "skipped" if gate.passed else "failed"
+                warnings.extend(f"代码硬门禁：{error}" for error in gate.errors)
             else:
                 plan = plan_deck(
                     schema, bundle, client=client, warnings=warnings,
                     progress=partial(self.stage, job, "plan"),
                 )
+                warnings.extend(warning for warning in bundle.warnings if warning not in warnings)
                 plan = VisualPipeline(job.directory).prepare(schema, bundle, plan)
                 self.stage(job, "build", "构建可编辑的 PowerPoint")
                 result = run_visual_qa(
@@ -528,6 +718,8 @@ class TrialJobs:
                     progress=partial(self.stage, job, "qa"),
                 )
                 plan = result.plan
+                qa_status = result.status
+                code_quality = result.code_quality
                 warnings.extend(result.warnings)
                 qa_payload = {
                     "status": result.status,
@@ -581,8 +773,16 @@ class TrialJobs:
                 job.preview_count = preview_count
                 job.warnings = warnings
                 job.status = "completed"
-                job.stage = "PPTX 已生成"
+                job.stage = (
+                    "PPTX 已生成，仍有代码或视觉质检问题"
+                    if qa_status == "failed"
+                    else "PPTX 已生成（视觉质检未执行）"
+                    if qa_status == "skipped"
+                    else "PPTX 已生成"
+                )
                 job.progress = JobProgress("completed")
+                job.qa_status = qa_status
+                job.code_quality = code_quality
                 job.expires_at = time.time() + RETENTION_SECONDS
                 self.save(job)
         except (BadZipFile, PythonPptxError):
@@ -600,12 +800,14 @@ class TrialJobs:
             shutil.rmtree(workspace, ignore_errors=True)
 
     def resume_after_confirmation(self, job: Job) -> None:
-        with self.get_job_lock(job.job_id):
+        with self._job_lock(job.job_id):
             self._resume_after_confirmation(job)
 
     def _resume_after_confirmation(self, job: Job) -> None:
         warnings = list(job.warnings)
         output = job.directory / "output.pptx"
+        qa_status = None
+        code_quality = None
         try:
             template = job.directory / (job.template_file or "inputs/template/template.pptx")
             if not template.is_file():
@@ -644,10 +846,14 @@ class TrialJobs:
                 plan.model_dump_json(indent=2), encoding="utf-8"
             )
             self.stage(job, "build", "构建可编辑的 PowerPoint")
-            qa_passed = None
             if local:
                 build_pptx(kept_template, schema, bundle, plan, output)
-                warnings.extend(issue.detail for issue in audit_pptx_layout(output, schema))
+                layout_issues = audit_pptx_layout(output, schema)
+                warnings.extend(issue.detail for issue in layout_issues)
+                gate = run_code_quality_gate(output, schema, plan)
+                code_quality = gate.model_dump(mode="json")
+                qa_status = "skipped" if gate.passed else "failed"
+                warnings.extend(f"代码硬门禁：{error}" for error in gate.errors)
             else:
                 result = run_visual_qa(
                     kept_template,
@@ -659,8 +865,9 @@ class TrialJobs:
                     skip=job.skip_qa or not client.available("vlm"),
                     progress=partial(self.stage, job, "qa"),
                 )
-                qa_passed = result.status == "passed"
                 plan = result.plan
+                qa_status = result.status
+                code_quality = result.code_quality
                 warnings.extend(result.warnings)
                 (job.directory / "full_qa.json").write_text(
                     json.dumps({
@@ -693,13 +900,15 @@ class TrialJobs:
                 job.warnings = warnings
                 job.status = "completed"
                 job.stage = (
-                    "PPTX 已生成并通过出厂检查"
-                    if qa_passed is True
-                    else "PPTX 已生成，仍有质检问题"
-                    if qa_passed is False
+                    "PPTX 已生成，仍有代码或视觉质检问题"
+                    if qa_status == "failed"
+                    else "PPTX 已生成（视觉质检未执行）"
+                    if qa_status == "skipped"
                     else "PPTX 已生成"
                 )
                 job.progress = JobProgress("completed")
+                job.qa_status = qa_status
+                job.code_quality = code_quality
                 job.template_file = "template.pptx"
                 job.material_files = []
                 job.expires_at = time.time() + RETENTION_SECONDS
@@ -729,15 +938,49 @@ class TrialJobs:
         (job.directory / "output.pptx").unlink(missing_ok=True)
 
 
+def prune_templates(root: Path | None = None) -> None:
+    """Bound reusable template profiles by count and total bytes."""
+    root = root or TEMPLATE_ROOT
+    if not root.is_dir():
+        return
+    candidates = []
+    for directory in root.iterdir():
+        if directory.is_symlink() or not directory.is_dir():
+            continue
+        if not re.fullmatch(r"[0-9a-f]{12}", directory.name):
+            continue
+        files = [directory / "template.pptx", directory / "template_profile.json"]
+        existing = [path for path in files if path.is_file()]
+        if not existing:
+            continue
+        try:
+            size = sum(path.stat().st_size for path in existing)
+            modified = directory.stat().st_mtime
+        except OSError:
+            continue
+        candidates.append((modified, size, directory))
+    ordered = sorted(candidates, key=lambda item: item[0], reverse=True)
+    retained = ordered[:TEMPLATE_MAX_COUNT]
+    for _mtime, _size, directory in ordered[TEMPLATE_MAX_COUNT:]:
+        shutil.rmtree(directory, ignore_errors=True)
+    total = sum(item[1] for item in retained)
+    while total > TEMPLATE_MAX_BYTES and retained:
+        _mtime, size, directory = retained.pop()
+        shutil.rmtree(directory, ignore_errors=True)
+        total -= size
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     manager = await asyncio.to_thread(TrialJobs, JOB_ROOT)
     app.state.jobs = manager
+    app.state.template_upload_lock = asyncio.Lock()
 
     async def expire_jobs() -> None:
         while True:
             await asyncio.sleep(60)
             await asyncio.to_thread(manager.prune)
+            await asyncio.to_thread(prune_templates)
 
     sweep = asyncio.create_task(expire_jobs())
     try:
@@ -762,7 +1005,12 @@ def _check_optional_auth(request: Request) -> JSONResponse | None:
     if not expected or not request.url.path.startswith("/api/"):
         return None
     auth_header = request.headers.get("authorization", "")
-    token = auth_header[7:].strip() if auth_header.lower().startswith("bearer ") else request.headers.get("x-api-token", "").strip()
+    token = (
+        auth_header[7:].strip()
+        if auth_header.lower().startswith("bearer ")
+        else request.headers.get("x-api-token", "").strip()
+    )
+    token = token or unquote(request.cookies.get("ppt_trial_auth", "")).strip()
     if not token or not hmac.compare_digest(token, expected):
         return JSONResponse({"detail": "需要有效的访问令牌。"}, status_code=401)
     return None
@@ -917,23 +1165,28 @@ async def upload_template(request: Request):
             _check_template(target)
             with target.open("rb") as handle:
                 digest = await asyncio.to_thread(file_digest, handle, "sha256")
-            template_id = digest.hexdigest()[:12]
-            final = TEMPLATE_ROOT / template_id
-            profile = final / "template_profile.json"
-            if profile.is_file():
-                schema = TemplateSchema.model_validate_json(profile.read_bytes())
-            else:
-                if final.exists():
-                    shutil.rmtree(final, ignore_errors=True)
-                await asyncio.to_thread(staging.replace, final)
-                target = final / "template.pptx"
+            async with request.app.state.template_upload_lock:
+                template_id = digest.hexdigest()[:12]
+                final = TEMPLATE_ROOT / template_id
                 profile = final / "template_profile.json"
-                schema = await asyncio.to_thread(
-                    analyze_template,
-                    target,
-                    profile,
-                    no_vlm=True,
-                )
+                schema = None
+                if profile.is_file():
+                    try:
+                        schema = TemplateSchema.model_validate_json(profile.read_bytes())
+                    except (OSError, ValueError):
+                        shutil.rmtree(final, ignore_errors=True)
+                if schema is None:
+                    if final.exists():
+                        shutil.rmtree(final, ignore_errors=True)
+                    await asyncio.to_thread(staging.replace, final)
+                    target = final / "template.pptx"
+                    profile = final / "template_profile.json"
+                    schema = await asyncio.to_thread(
+                        analyze_template,
+                        target,
+                        profile,
+                        no_vlm=True,
+                    )
             return {
                 "template_id": schema.template_sha256[:12],
                 "template": _template_payload(schema),
@@ -1095,7 +1348,44 @@ async def job_events(job_id: str, request: Request):
     )
 
 
+def _page_title(page: SlidePagePlan, schema: TemplateSchema | None = None) -> str:
+    if schema is not None:
+        layout = next(
+            (slide for slide in schema.slides if slide.template_slide_index == page.template_slide_index),
+            None,
+        )
+        if layout is not None:
+            title_ids = {
+                slot.slot_id for slot in layout.slots
+                if _is_title_slot(slot)
+            }
+            title = next(
+                (
+                    " ".join(fill.paragraphs)
+                    for slot_id, fill in page.slot_fills.items()
+                    if slot_id in title_ids and isinstance(fill, TextFill) and fill.paragraphs
+                ),
+                "",
+            )
+            if title:
+                return title[:80]
+    return next(
+        (
+            " ".join(fill.paragraphs)
+            for fill in page.slot_fills.values()
+            if isinstance(fill, TextFill) and fill.paragraphs
+        ),
+        page.rationale or f"第 {page.page_number} 页",
+    )[:80]
+
+
 def _plan_payload(job: Job, plan: SlidePlan) -> dict:
+    try:
+        schema = TemplateSchema.model_validate_json(
+            (job.directory / "template_schema.json").read_bytes()
+        )
+    except (OSError, ValueError):
+        schema = None
     return {
         "job_id": job.job_id,
         "status": job.status,
@@ -1106,14 +1396,8 @@ def _plan_payload(job: Job, plan: SlidePlan) -> dict:
         "slides": [
             {
                 "page_number": page.page_number,
-                "title": next(
-                    (
-                        " ".join(fill.paragraphs)
-                        for fill in page.slot_fills.values()
-                        if isinstance(fill, TextFill) and fill.paragraphs
-                    ),
-                    page.rationale or f"第 {page.page_number} 页",
-                )[:80],
+                "title": _page_title(page, schema),
+                "title_editable": _has_editable_title(page, schema),
                 "template_slide_index": page.template_slide_index,
                 "layout_archetype": page.layout_archetype,
                 "visual_route": page.visual_route,
@@ -1152,10 +1436,15 @@ async def confirm_job(job_id: str, body: ConfirmPlanRequest, request: Request):
             if job.status != "awaiting_confirmation":
                 raise HTTPException(409, "当前任务不在大纲确认阶段。")
         try:
+            schema = None
+            if any(edit.title is not None for edit in body.pages):
+                schema = TemplateSchema.model_validate_json(
+                    (job.directory / "template_schema.json").read_bytes()
+                )
             plan = SlidePlan.model_validate_json(
                 (job.directory / "slide_plan.json").read_bytes()
             )
-            plan = apply_plan_edits(plan, body)
+            plan = apply_plan_edits(plan, body, schema)
             (job.directory / "slide_plan.json").write_text(
                 plan.model_dump_json(indent=2), encoding="utf-8"
             )

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Annotated, Literal, TypeAlias
 
-from pydantic import BaseModel, ConfigDict, Field, NonNegativeInt, PositiveFloat, PositiveInt
+from pydantic import BaseModel, ConfigDict, Field, NonNegativeInt, PositiveFloat, PositiveInt, model_validator
 
 
 class Contract(BaseModel):
@@ -294,6 +294,12 @@ class DiagramItem(Contract):
 class DiagramSpec(Contract):
     kind: DiagramKind
     items: list[DiagramItem] = Field(min_length=2, max_length=8)
+
+    @model_validator(mode="after")
+    def validate_matrix_capacity(self):
+        if self.kind == "matrix_2x2" and len(self.items) > 4:
+            raise ValueError("matrix_2x2 最多只能包含 4 个条目")
+        return self
 
 
 class IconPlacement(Contract):

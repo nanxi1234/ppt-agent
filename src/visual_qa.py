@@ -85,7 +85,15 @@ def _contact_sheet_reports(
         "stock_photo_leftover": "stock_photo_leftover",
         "nav_mismatch": "nav_mismatch",
     }
-    for review in reviews:
+    for review_index, review in enumerate(reviews):
+        if not review.overall_pass and not review.defects:
+            first_page = review_index * 12
+            affected = range(first_page, min(first_page + 12, len(plan.slides)))
+            for index in affected:
+                reports[index].passed = False
+            warnings.append(
+                f"Contact Sheet {review_index + 1} 返回未通过，但没有提供可定位的缺陷。"
+            )
         for defect in review.defects:
             index = defect.slide_num - 1
             if index not in reports:
@@ -112,7 +120,8 @@ def _contact_sheet_reports(
                 suggestion=f"{defect.repair_action}：{defect.description}",
             ))
     for report in reports.values():
-        report.passed = not report.issues
+        if report.issues:
+            report.passed = False
     return reports, warnings
 
 

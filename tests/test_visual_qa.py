@@ -200,3 +200,14 @@ def test_contact_sheet_defects_map_to_qa_issues(tmp_path):
     assert reports[0].issues[0].slot_id == "body"
     assert reports[0].issues[0].issue_type == "text_overflow"
     assert "trim_text_25pct" in reports[0].issues[0].suggestion
+
+
+def test_contact_sheet_failure_without_defects_is_not_treated_as_pass(tmp_path):
+    _, schema, _, plan, _ = make_files(tmp_path)
+    reports, warnings = _contact_sheet_reports(
+        [ContactSheetReview(overall_pass=False, defects=[])],
+        plan,
+        schema,
+    )
+    assert reports[0].passed is False
+    assert "没有提供可定位的缺陷" in warnings[0]

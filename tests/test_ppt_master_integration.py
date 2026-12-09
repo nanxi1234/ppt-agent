@@ -5,7 +5,7 @@ from pptx import Presentation
 from pptx.util import Inches
 
 from core.icon_service import inject_icon_into_slide, load_recolored_svg, search_icons
-from core.svg_slot_injector import inject_svg_into_slide_slot
+from core.svg_slot_injector import SVGInjectionError, _viewbox, inject_svg_into_slide_slot
 from src.models import (
     IconPlacement,
     SlidePagePlan,
@@ -31,6 +31,26 @@ def test_icon_index_search_and_recolor():
     icon = search_icons("安全风控", top_k=1)[0]
     assert Path(icon["path"]).is_file()
     assert "#0066B1" in load_recolored_svg(icon["icon_id"], "#0066B1")
+
+
+def test_svg_length_units_are_supported_and_bad_svg_raises(tmp_path):
+    svg = '<svg xmlns="http://www.w3.org/2000/svg" width="2.54cm" height="1in"></svg>'
+    assert _viewbox(svg) == (0, 0, 96, 96)
+    deck = Presentation()
+    slide = deck.slides.add_slide(deck.slide_layouts[6])
+    try:
+        inject_svg_into_slide_slot(
+            slide,
+            svg,
+            Inches(1),
+            Inches(1),
+            Inches(2),
+            Inches(2),
+        )
+    except SVGInjectionError:
+        pass
+    else:
+        raise AssertionError("an SVG without drawable shapes must fail explicitly")
 
 
 def test_svg_slot_injection_preserves_template_and_text(tmp_path):

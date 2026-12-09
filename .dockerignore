@@ -2,6 +2,7 @@
 .gitignore
 .venv
 third_party
+assets/icons/raw/
 __pycache__
 **/__pycache__
 *.pyc

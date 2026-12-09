@@ -8,6 +8,10 @@ from .models import (
 )
 from .planner import _cut, _TITLE_ROLE
 
+MAX_LOCAL_PAGES = 14
+MAX_TABLE_PAGES = 4
+MAX_IMAGE_PAGES = 4
+
 
 class LocalPreviewError(ValueError):
     """The uploaded source material could not be paired with a template slot."""
@@ -82,14 +86,26 @@ def plan_local_preview(schema: TemplateSchema, bundle: SourceBundle) -> SlidePla
     source_records = {source.source_id: source for source in bundle.sources}
     used_tables: set[str] = set()
     used_images: set[str] = set()
+    capped = False
 
     def add(slide: TemplateSlideSchema, title: str, fills: dict[str, SlotFill]) -> None:
+        nonlocal capped
+        if len(pages) >= MAX_LOCAL_PAGES:
+            capped = True
+            return
         pages.append(SlidePagePlan(
             page_number=len(pages) + 1, template_slide_index=slide.template_slide_index,
             rationale=title, slot_fills=fills,
         ))
 
+    table_pages = 0
     for table in bundle.tables:
+        if len(pages) >= MAX_LOCAL_PAGES:
+            capped = True
+            break
+        if table_pages >= MAX_TABLE_PAGES:
+            capped = True
+            break
         width = max(map(len, [table.headers, *table.rows]))
         if not width:
             continue
@@ -109,13 +125,29 @@ def plan_local_preview(schema: TemplateSchema, bundle: SourceBundle) -> SlidePla
                 for n in range(0, len(table_rows), rows_per_page)
             ] if table_rows else [[]]
             for batch in batches:
+                if len(pages) >= MAX_LOCAL_PAGES:
+                    capped = True
+                    break
+                if table_pages >= MAX_TABLE_PAGES:
+                    capped = True
+                    break
                 fills = _title_fill(slide, table.title)
                 fills[slot.slot_id] = TableFill(headers=headers, rows=batch)
                 add(slide, table.title, fills)
+                table_pages += 1
+            if capped:
+                break
         used_tables.add(table.table_id)
 
     image_slots = [(slide, slot) for slide in slides for slot in _slots(slide, "image")]
+    image_pages = 0
     for image in bundle.images:
+        if len(pages) >= MAX_LOCAL_PAGES:
+            capped = True
+            break
+        if image_pages >= MAX_IMAGE_PAGES:
+            capped = True
+            break
         if not image_slots:
             break
         slide, slot = min(image_slots, key=lambda item: abs((item[1].aspect_ratio or image.aspect_ratio) - image.aspect_ratio))
@@ -124,11 +156,15 @@ def plan_local_preview(schema: TemplateSchema, bundle: SourceBundle) -> SlidePla
         fills = _title_fill(slide, title)
         fills[slot.slot_id] = ImageFill(image_id=image.image_id, fit_mode="contain")
         add(slide, title, fills)
+        image_pages += 1
         used_images.add(image.image_id)
 
     text_layouts = _text_layouts(slides)
     longest_slot = max((_budget(slot) for slide in text_layouts for slot in _text_slots(slide)), default=0)
     for section in bundle.sections:
+        if len(pages) >= MAX_LOCAL_PAGES:
+            capped = True
+            break
         source = source_records.get(section.source_id)
         if source and (
             (source.source_type == "spreadsheet" and used_tables.intersection(section.related_table_ids))
@@ -137,6 +173,9 @@ def plan_local_preview(schema: TemplateSchema, bundle: SourceBundle) -> SlidePla
             continue  # The asset already shows the table or image displayed by this section.
         text = section.content_markdown.strip()
         while text and text_layouts:
+            if len(pages) >= MAX_LOCAL_PAGES:
+                capped = True
+                break
             for slide in text_layouts:
                 remaining = text
                 fills = {}
@@ -155,4 +194,8 @@ def plan_local_preview(schema: TemplateSchema, bundle: SourceBundle) -> SlidePla
 
     if not pages:
         raise LocalPreviewError("上传资料中没有可放入模板文本、表格或图片槽位的内容")
+    if capped:
+        bundle.warnings.append(
+            f"本地预览最多生成 {MAX_LOCAL_PAGES} 页，超出部分未纳入本次预览。"
+        )
     return SlidePlan(deck_title=next((page.rationale for page in pages if page.rationale), "资料预览"), slides=pages)

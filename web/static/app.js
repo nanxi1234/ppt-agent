@@ -5,6 +5,12 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const ACCESS_TOKEN_KEY = "ppt-agent.access-token";
 const fileMb = (bytes) => `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 
+function setAccessCookie(token = "") {
+  const secure = window.location.protocol === "https:" ? "; Secure" : "";
+  const value = token ? encodeURIComponent(token) : "";
+  document.cookie = `ppt_trial_auth=${value}; Path=/; SameSite=Strict${secure}`;
+}
+
 const ROUTES = {
   paper_figure: "原论文高清图",
   native_table_or_chart: "原生表格 / 图表",
@@ -204,6 +210,7 @@ async function fetchJson(path, options = {}, allowTokenPrompt = true) {
   const accessToken = sessionStorage.getItem(ACCESS_TOKEN_KEY);
   if (accessToken && path.startsWith("/api/")) {
     headers.set("X-API-Token", accessToken);
+    setAccessCookie(accessToken);
   }
   try {
     const response = await fetch(path, {
@@ -214,9 +221,11 @@ async function fetchJson(path, options = {}, allowTokenPrompt = true) {
     });
     const data = await response.json().catch(() => ({}));
     if (response.status === 401 && allowTokenPrompt) {
+      setAccessCookie("");
       const token = window.prompt("请输入部署时设置的 PPT_TRIAL_AUTH_TOKEN：");
       if (token?.trim()) {
         sessionStorage.setItem(ACCESS_TOKEN_KEY, token.trim());
+        setAccessCookie(token.trim());
         return fetchJson(path, options, false);
       }
     }
@@ -398,6 +407,11 @@ function renderOutline() {
     });
     const title = document.createElement("input");
     title.value = slide.title;
+    title.maxLength = 120;
+    if (!Object.prototype.hasOwnProperty.call(slide, "_originalTitle")) {
+      slide._originalTitle = slide.title;
+    }
+    title.disabled = slide.title_editable === false;
     title.setAttribute("aria-label", `第 ${slide.page_number} 页标题`);
     title.addEventListener("input", () => { slide.title = title.value; });
     const label = document.createElement("span");
@@ -441,10 +455,7 @@ function renderOutline() {
     const trim = document.createElement("button");
     trim.type = "button";
     trim.textContent = "精简 25%";
-    trim.addEventListener("click", () => {
-      note.textContent = "文案已进入精简队列，构建时会保留全部数值与单位。";
-      toast(`第 ${slide.page_number} 页将精简文案`);
-    });
+    trim.addEventListener("click", () => trimOutlinePage(slide.page_number, note, trim));
     quick.append(note, trim);
     body.append(titleLine, controls, quick);
     card.append(number, body);
@@ -452,14 +463,41 @@ function renderOutline() {
   });
 }
 
+async function trimOutlinePage(pageNumber, note, button) {
+  if (state.demo || !state.connected || !state.job?.job_id) {
+    toast("演示模式不会修改真实大纲");
+    return;
+  }
+  button.disabled = true;
+  try {
+    await fetchJson(`/api/jobs/${state.job.job_id}/repaint`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ page_number: pageNumber, action: "trim_text_25pct" }),
+    });
+    state.plan = await fetchJson(`/api/jobs/${state.job.job_id}/plan`);
+    renderOutline();
+    toast(`第 ${pageNumber} 页文案已精简`);
+  } catch (error) {
+    note.textContent = `精简失败：${error.message}`;
+    button.disabled = false;
+  }
+}
+
 function outlinePayload() {
   return {
-    pages: state.plan.slides.map((slide, index) => ({
-      page_number: slide.page_number || index + 1,
-      include: slide.include !== false,
-      layout_archetype: slide.layout_archetype,
-      visual_route: slide.visual_route,
-    })),
+    pages: state.plan.slides.map((slide, index) => {
+      const page = {
+        page_number: slide.page_number || index + 1,
+        include: slide.include !== false,
+        layout_archetype: slide.layout_archetype,
+        visual_route: slide.visual_route,
+      };
+      if (slide.title !== slide._originalTitle) {
+        page.title = (slide.title || "").trim();
+      }
+      return page;
+    }),
     navigation_labels: state.plan.navigation_labels || [],
     enable_speaker_notes: $("enable-notes").checked,
   };
@@ -520,7 +558,7 @@ async function pollUntil(jobId, stopStates) {
     try {
       return await streamUntil(jobId, stopStates);
     } catch (error) {
-      appendLog("实时连接中断，切换到状态轮询");
+      appendLog("实时连接结束，切换到状态轮询");
     }
   }
   let lastState = "";
@@ -618,6 +656,9 @@ async function showDelivery(job) {
     }
   }
   state.previews = Array.isArray(job.previews) ? job.previews : [];
+  for (const warning of job.warnings || []) {
+    appendLog(`注意：${warning}`);
+  }
   state.currentPage = Math.min(state.currentPage, Math.max(0, (state.plan?.slides?.length || 1) - 1));
   const download = $("download-pptx");
   download.hidden = false;
@@ -629,9 +670,38 @@ async function showDelivery(job) {
     download.download = "PPT-Agent_论文组会汇报_示例.pptx";
   }
   const quality = job.code_quality || { passed: true, errors: [] };
-  $("quality-copy").textContent = quality.passed === false
-    ? `保留最佳版本 · ${quality.errors?.length || 0} 项待复核`
-    : "代码硬门禁 6/6 · 视觉复核完成";
+  const qualityFailed = quality.passed === false || job.qa_status === "failed";
+  const qualitySkipped = job.qa_status === "skipped";
+  $("delivery-title").textContent = qualityFailed
+    ? "PPTX 已生成，仍有待复核问题"
+    : qualitySkipped
+      ? "PPTX 已生成，视觉质检未执行"
+      : "汇报稿已通过出厂检查";
+  $("delivery-copy").textContent = qualityFailed
+    ? "已保留当前最佳版本，请先检查下方问题提示再使用。"
+    : qualitySkipped
+      ? "本地模式只执行确定性检查，建议人工浏览全部页面。"
+      : "可编辑 PPTX 已准备好，建议先播放一遍并核对现场设备字体。";
+  const qualityHeading = document.querySelector(".quality-head strong");
+  if (qualityHeading) {
+    qualityHeading.textContent = qualityFailed
+      ? "发现待复核问题"
+      : qualitySkipped
+        ? "视觉质检未执行"
+        : "出厂质检通过";
+  }
+  const qualityMark = document.querySelector(".quality-head .checkmark");
+  if (qualityMark) qualityMark.textContent = qualityFailed ? "!" : qualitySkipped ? "•" : "✓";
+  const qualityCard = document.querySelector(".quality-card");
+  if (qualityCard) {
+    qualityCard.classList.toggle("is-failed", qualityFailed);
+    qualityCard.classList.toggle("is-skipped", !qualityFailed && qualitySkipped);
+  }
+  $("quality-copy").textContent = qualityFailed
+    ? `保留最佳版本 · ${quality.errors?.length || 1} 项待复核`
+    : qualitySkipped
+      ? "确定性检查完成 · 建议人工复核"
+      : "代码硬门禁 6/6 · 视觉复核完成";
   const notes = state.plan?.slides?.filter((slide) => slide.speaker_notes?.trim()).length || 0;
   $("notes-ratio").textContent = `${notes} / ${state.plan?.slides?.length || 12}`;
   buildThumbnails();
@@ -689,27 +759,36 @@ function choosePreview(index) {
 async function repaint(action) {
   if (!state.plan?.slides?.length) return;
   const page = state.plan.slides[state.currentPage];
-  if (action === "switch_layout") {
-    const layouts = Object.keys(LAYOUTS);
-    page.layout_archetype = layouts[(layouts.indexOf(page.layout_archetype) + 1) % layouts.length];
-  } else if (action === "regenerate_visual") {
-    const routes = Object.keys(ROUTES);
-    page.visual_route = routes[(routes.indexOf(page.visual_route) + 1) % routes.length];
-  }
-  choosePreview(state.currentPage);
   if (state.demo || !state.connected || !state.job) {
+    if (action === "switch_layout") {
+      const layouts = Object.keys(LAYOUTS);
+      page.layout_archetype = layouts[(layouts.indexOf(page.layout_archetype) + 1) % layouts.length];
+    } else if (action === "regenerate_visual") {
+      const routes = Object.keys(ROUTES);
+      page.visual_route = routes[(routes.indexOf(page.visual_route) + 1) % routes.length];
+    }
+    choosePreview(state.currentPage);
     toast("已更新当前页预览，确认后可重新构建");
     return;
   }
+  const buttons = [...document.querySelectorAll(".repaint-bar button")];
+  buttons.forEach((button) => { button.disabled = true; });
+  state.busy = true;
   try {
     await fetchJson(`/api/jobs/${state.job.job_id}/repaint`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ page_number: state.currentPage + 1, action }),
     });
-    toast(state.job.status === "completed" ? "已提交重绘并重新构建" : "快捷重绘已应用");
+    toast("已提交重绘并重新构建");
+    const done = await pollUntil(state.job.job_id, new Set(["DONE"]));
+    state.previews = done.previews || [];
+    await showDelivery(done);
   } catch (error) {
     toast(error.message);
+  } finally {
+    state.busy = false;
+    buttons.forEach((button) => { button.disabled = false; });
   }
 }
 

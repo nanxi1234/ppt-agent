@@ -4,7 +4,14 @@ from uuid import uuid4
 from fastapi.testclient import TestClient
 from pptx import Presentation
 
-from src.models import SlidePagePlan, SlidePlan
+from src.models import (
+    SlidePagePlan,
+    SlidePlan,
+    TemplateSchema,
+    TemplateSlideSchema,
+    TemplateSlot,
+    TextFill,
+)
 from web import app as trial
 
 
@@ -90,6 +97,177 @@ def test_sse_emits_snapshot_and_done(tmp_path, monkeypatch):
         assert "event: snapshot" in text
         assert '"status":"completed"' in text
         assert "event: done" in text
+
+
+def test_optional_auth_cookie_allows_preview_media(tmp_path, monkeypatch):
+    monkeypatch.setattr(trial, "JOB_ROOT", tmp_path / "jobs")
+    monkeypatch.setattr(trial, "TEMPLATE_ROOT", tmp_path / "templates")
+    monkeypatch.setenv("PPT_TRIAL_AUTH_TOKEN", "secret")
+    with TestClient(trial.app) as client:
+        manager = trial.app.state.jobs
+        job_id = uuid4().hex
+        directory = manager.root / job_id
+        directory.mkdir(parents=True)
+        (directory / "page-1.png").write_bytes(b"png")
+        manager.jobs[job_id] = trial.Job(
+            job_id,
+            directory,
+            status="completed",
+            preview_count=1,
+        )
+        assert client.get(f"/api/jobs/{job_id}/preview/1").status_code == 401
+        client.cookies.set("ppt_trial_auth", "secret")
+        response = client.get(f"/api/jobs/{job_id}/preview/1")
+        assert response.status_code == 200
+        assert response.content == b"png"
+
+
+def test_job_payload_exposes_quality_state():
+    job = trial.Job(
+        "a" * 32,
+        Path("."),
+        status="completed",
+        qa_status="failed",
+        code_quality={"passed": False, "errors": ["校验失败"]},
+    )
+    payload = job.payload()
+    assert payload["qa_status"] == "failed"
+    assert payload["code_quality"]["passed"] is False
+
+
+def test_confirm_can_edit_title_and_repaint_does_not_drop_content():
+    source = TemplateSlideSchema(
+        template_slide_index=0,
+        layout_type="body",
+        semantic_role="正文",
+        slots=[
+            TemplateSlot(shape_id=1, slot_id="title", slot_type="text", role="slide_title", slot_role="title"),
+            TemplateSlot(shape_id=2, slot_id="body_a", slot_type="text", role="body"),
+            TemplateSlot(shape_id=3, slot_id="body_b", slot_type="text", role="body"),
+        ],
+    )
+    target = TemplateSlideSchema(
+        template_slide_index=1,
+        layout_type="two_column",
+        semantic_role="双栏",
+        slots=[
+            TemplateSlot(shape_id=11, slot_id="title", slot_type="text", role="slide_title", slot_role="title"),
+            TemplateSlot(shape_id=12, slot_id="left", slot_type="text", role="body"),
+            TemplateSlot(shape_id=13, slot_id="right", slot_type="text", role="body"),
+        ],
+    )
+    schema = TemplateSchema(
+        template_name="test.pptx",
+        template_sha256="a" * 64,
+        slide_width_emu=12192000,
+        slide_height_emu=6858000,
+        slides=[source, target],
+    )
+    plan = SlidePlan(
+        deck_title="测试",
+        slides=[SlidePagePlan(
+            page_number=1,
+            template_slide_index=0,
+            slot_fills={
+                "title": TextFill(paragraphs=["旧标题"]),
+                "body_a": TextFill(paragraphs=["第一段"]),
+                "body_b": TextFill(paragraphs=["第二段"]),
+            },
+        )],
+    )
+    edited = trial.apply_plan_edits(
+        plan,
+        trial.ConfirmPlanRequest(pages=[
+            trial.PlanPageEdit(page_number=1, title="新标题"),
+        ]),
+        schema,
+    )
+    assert edited.slides[0].slot_fills["title"].paragraphs == ["新标题"]
+    switched = trial.apply_repaint(
+        edited,
+        schema,
+        trial.RepaintRequest(page_number=1, action="switch_layout"),
+    )
+    assert switched.slides[0].template_slide_index == 1
+    assert {fill.paragraphs[0] for fill in switched.slides[0].slot_fills.values()} == {
+        "新标题", "第一段", "第二段",
+    }
+
+
+def test_navigation_repair_recomputes_section_index():
+    schema = TemplateSchema(
+        template_name="test.pptx",
+        template_sha256="b" * 64,
+        slide_width_emu=12192000,
+        slide_height_emu=6858000,
+        slides=[
+            TemplateSlideSchema(
+                template_slide_index=0,
+                layout_type="cover",
+                semantic_role="封面",
+                slots=[],
+            ),
+            TemplateSlideSchema(
+                template_slide_index=1,
+                layout_type="body",
+                semantic_role="正文",
+                slots=[TemplateSlot(shape_id=2, slot_id="body", slot_type="text", role="body")],
+            ),
+        ],
+    )
+    plan = SlidePlan(
+        deck_title="测试",
+        navigation_labels=["背景", "方法", "结果"],
+        slides=[
+            SlidePagePlan(page_number=1, template_slide_index=0),
+            SlidePagePlan(
+                page_number=2,
+                template_slide_index=1,
+                section_idx=2,
+                slot_fills={"body": TextFill(paragraphs=["正文"])},
+            ),
+        ],
+    )
+    result = trial.apply_repaint(
+        plan,
+        schema,
+        trial.RepaintRequest(page_number=2, action="fix_nav_highlight"),
+    )
+    assert result.slides[1].section_idx == 0
+
+
+def test_trim_repaint_shortens_text_without_losing_numbers():
+    schema = TemplateSchema(
+        template_name="test.pptx",
+        template_sha256="c" * 64,
+        slide_width_emu=12192000,
+        slide_height_emu=6858000,
+        slides=[
+            TemplateSlideSchema(
+                template_slide_index=0,
+                layout_type="body",
+                semantic_role="正文",
+                slots=[TemplateSlot(shape_id=1, slot_id="body", slot_type="text", role="body")],
+            ),
+        ],
+    )
+    original = "这是较长的背景说明，用于交代研究动机，准确率为95.2%，后续仍需扩大样本继续验证。"
+    plan = SlidePlan(
+        deck_title="测试",
+        slides=[SlidePagePlan(
+            page_number=1,
+            template_slide_index=0,
+            slot_fills={"body": TextFill(paragraphs=[original])},
+        )],
+    )
+    result = trial.apply_repaint(
+        plan,
+        schema,
+        trial.RepaintRequest(page_number=1, action="trim_text_25pct"),
+    )
+    trimmed = result.slides[0].slot_fills["body"].paragraphs[0]
+    assert len(trimmed) < len(original)
+    assert "95.2%" in trimmed
 
 
 def test_confirm_alias_and_natural_language_regenerate(tmp_path, monkeypatch):

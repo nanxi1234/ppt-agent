@@ -23,7 +23,7 @@ from pptx.util import Emu, Pt
 
 from core.diagram_compiler import compile_diagram
 from core.icon_service import inject_icon_into_slide
-from core.svg_slot_injector import inject_svg_into_slide_slot
+from core.svg_slot_injector import SVGInjectionError, inject_svg_into_slide_slot
 
 from .layout_audit import estimate_table_rendered_bounds
 from .models import FitMode, ImageFill, SlidePlan, SourceBundle, TableFill, TemplateSchema, TextFill
@@ -696,12 +696,19 @@ def build_pptx(
             if diagram_spec is not None:
                 compile_diagram(slide, diagram_spec, diagram_bounds, palette)
             elif svg_content:
-                inject_svg_into_slide_slot(
-                    slide,
-                    svg_content,
-                    *diagram_bounds,
-                    theme_palette=schema.theme_colors,
-                )
+                try:
+                    count = inject_svg_into_slide_slot(
+                        slide,
+                        svg_content,
+                        *diagram_bounds,
+                        theme_palette=schema.theme_colors,
+                    )
+                    if count < 1:
+                        raise SVGInjectionError("SVG 没有生成可编辑图形")
+                except SVGInjectionError as exc:
+                    raise ValueError(
+                        f"第 {page.page_number} 页 SVG 图示转换失败：{exc}"
+                    ) from exc
         for icon in page.icon_placements:
             inject_icon_into_slide(
                 slide,

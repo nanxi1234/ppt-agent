@@ -20,7 +20,6 @@ from tempfile import TemporaryDirectory
 
 from lxml import etree
 from pptx.opc.constants import RELATIONSHIP_TYPE as RT
-from pptx.oxml.ns import qn
 
 
 LOGGER = logging.getLogger(__name__)
@@ -32,6 +31,10 @@ if str(_VENDOR_ROOT) not in sys.path:
     sys.path.append(str(_VENDOR_ROOT))
 
 from svg_to_pptx.drawingml.converter import convert_svg_to_slide_shapes  # noqa: E402
+
+
+class SVGInjectionError(RuntimeError):
+    """Raised when an SVG cannot be compiled into a usable slide group."""
 
 
 def _replace_theme_colors(svg_content: str, theme_palette: dict | None) -> str:
@@ -88,6 +91,32 @@ def _node_bounds(nodes: list, fallback: tuple[int, int, int, int]):
     return left, top, right - left, bottom - top
 
 
+_SVG_LENGTH = re.compile(
+    r"^\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))\s*([a-z%]*)\s*$",
+    re.I,
+)
+
+
+def _svg_length(value: str | None, fallback: int = 100) -> int:
+    match = _SVG_LENGTH.fullmatch(value or "")
+    if match is None:
+        return fallback
+    number = float(match.group(1))
+    unit = match.group(2).lower()
+    factors = {
+        "": 1,
+        "px": 1,
+        "pt": 96 / 72,
+        "pc": 16,
+        "in": 96,
+        "cm": 96 / 2.54,
+        "mm": 96 / 25.4,
+    }
+    if unit == "%":
+        return fallback
+    return max(1, int(round(number * factors.get(unit, 1))))
+
+
 def _viewbox(svg_content: str) -> tuple[int, int, int, int]:
     root = etree.fromstring(svg_content.encode("utf-8"))
     raw = root.get("viewBox", "")
@@ -97,9 +126,9 @@ def _viewbox(svg_content: str) -> tuple[int, int, int, int]:
             return tuple(int(round(float(value))) for value in values)
         except ValueError:
             pass
-    width = int(round(float(root.get("width", "100").replace("px", ""))))
-    height = int(round(float(root.get("height", "100").replace("px", ""))))
-    return 0, 0, max(1, width), max(1, height)
+    width = _svg_length(root.get("width"))
+    height = _svg_length(root.get("height"))
+    return 0, 0, width, height
 
 
 def _expand_small_canvas(svg_content: str, minimum: int = 96) -> str:
@@ -226,10 +255,10 @@ def inject_svg_into_slide_slot(
     """Compile SVG to native DrawingML and inject it as one grouped slot."""
     if width_emu <= 0 or height_emu <= 0:
         raise ValueError("SVG target slot must have positive width and height")
-    themed = _replace_theme_colors(svg_content, theme_palette)
-    themed = _expand_small_canvas(themed)
-    fallback = _viewbox(themed)
     try:
+        themed = _replace_theme_colors(svg_content, theme_palette)
+        themed = _expand_small_canvas(themed)
+        fallback = _viewbox(themed)
         with TemporaryDirectory(prefix="ppt-agent-svg-") as temp:
             root = Path(temp)
             source = root / "slot.svg"
@@ -258,7 +287,7 @@ def inject_svg_into_slide_slot(
                 continue
             nodes.append(child)
         if not nodes:
-            return 0
+            raise SVGInjectionError("converted SVG did not contain any drawable shapes")
         child_bounds = _node_bounds(nodes, fallback)
         _migrate_relationships(slide, nodes, media_files, rel_entries)
         group = _new_group(
@@ -272,8 +301,12 @@ def inject_svg_into_slide_slot(
         return len(nodes)
     except Exception as exc:
         LOGGER.warning(
-            "SVG slot injection failed and was skipped: %s: %s",
+            "SVG slot injection failed: %s: %s",
             type(exc).__name__,
             str(exc)[:300],
         )
-        return 0
+        if isinstance(exc, SVGInjectionError):
+            raise
+        raise SVGInjectionError(
+            f"SVG 转换失败（{type(exc).__name__}: {str(exc)[:300]}）"
+        ) from exc
