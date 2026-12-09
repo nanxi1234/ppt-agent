@@ -178,3 +178,27 @@ def test_parallel_text_content_gets_matching_card_capacity():
         directed.slot_fills[slot_id].paragraphs
         for slot_id in ("card_1", "card_2", "card_3")
     )
+
+
+def test_short_numeric_page_is_not_treated_as_empty():
+    schema = _schema()
+    page = SlidePagePlan(
+        page_number=2,
+        template_slide_index=0,
+        rationale="核心指标",
+        slot_fills={
+            "cover_title": TextFill(paragraphs=["核心指标"]),
+            "cover_body": TextFill(paragraphs=["95.2%"]),
+        },
+    )
+    result = direct_slide_layouts(
+        SlidePlan(deck_title="测试", slides=[page]),
+        schema,
+    )
+    assert len(result.slides) == 1
+    assert "95.2%" in "".join(
+        line
+        for fill in result.slides[0].slot_fills.values()
+        if isinstance(fill, TextFill)
+        for line in fill.paragraphs
+    )

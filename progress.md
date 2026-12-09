@@ -170,7 +170,7 @@ $env:PYTHONUTF8='1'
 
 ## Latest Local Verification
 
-- Full Python regression: `169 passed, 2 skipped`.
+- Full Python regression: `170 passed, 2 skipped`.
 - Real template `综述论文答辩PPT模板.pptx` with the local PDF ingestion route:
   16 template pages analyzed, 86-page paper ingested, 15 tables and 18 image
   assets extracted, 14-page editable local preview built and rendered.

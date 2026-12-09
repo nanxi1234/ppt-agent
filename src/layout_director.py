@@ -563,7 +563,8 @@ def _remove_empty_pages(
         has_visual = any(
             isinstance(fill, (ImageFill, TableFill)) for fill in page.slot_fills.values()
         ) or page.chart_table is not None
-        if not has_visual and _text_chars(blocks) < 12:
+        text = " ".join(block.text for block in blocks)
+        if not has_visual and _text_chars(blocks) < 12 and not re.search(r"\d", text):
             continue
         pages.append(page)
     return plan.model_copy(update={
